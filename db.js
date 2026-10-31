@@ -5,6 +5,12 @@ import fs from "fs";
 
 dotenv.config();
 
+// Use the certificate from Render when available.
+// Otherwise, use the local ca.pem file.
+const caCertificate = process.env.DB_CA_CERT
+    ? Buffer.from(process.env.DB_CA_CERT, "base64").toString("utf8")
+    : fs.readFileSync(new URL("./ca.pem", import.meta.url), "utf8");
+
 const db = mysql.createPool({
     host: process.env.DB_HOST,
     port: Number(process.env.DB_PORT),
@@ -13,7 +19,7 @@ const db = mysql.createPool({
     database: process.env.DB_NAME,
 
     ssl: {
-        ca: fs.readFileSync(new URL("./ca.pem", import.meta.url)),
+        ca: caCertificate,
         rejectUnauthorized: true
     },
 
