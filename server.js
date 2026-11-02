@@ -144,37 +144,86 @@ app.post("/api/login", async (req, res) => {
 // GEMINI AI CHATBOT API
 // ===============================
 
+
 app.post("/chat", async (req, res) => {
 
     try {
         const { message } = req.body;
 
-        if (!message) {
+        if (!message || typeof message !== "string" || !message.trim()) {
             return res.status(400).json({
+                success: false,
                 error: "Message is required"
             });
         }
 
-        const response = await ai.models.generateContent({
-            model: "gemini-flash-latest",
+        let response;
+        let lastError;
 
-            contents: message,
+        // Try up to 3 times if Gemini is temporarily unavailable
+        for (let attempt = 1; attempt <= 3; attempt++) {
 
-            config: {
-                systemInstruction:
-                    "You are BloodBy AI, a helpful blood donation assistant. " +
-                    "Provide clear information about blood donation, blood groups, " +
-                    "donor eligibility, and general blood donation awareness. " +
-                    "Do not diagnose diseases or replace medical professionals. " +
-                    "For emergencies, advise users to contact emergency services " +
-                    "or qualified medical professionals. Donor eligibility must " +
-                    "always be confirmed by qualified medical staff."
+            try {
+                console.log(`Gemini attempt ${attempt}/3`);
+
+                response = await ai.models.generateContent({
+                    model: "gemini-2.5-flash",
+
+                    contents: message.trim(),
+
+                    config: {
+                        systemInstruction:
+                            "You are BloodBy AI, a helpful blood donation assistant. " +
+                            "Provide clear information about blood donation, blood groups, " +
+                            "donor eligibility, and general blood donation awareness. " +
+                            "Do not diagnose diseases or replace medical professionals. " +
+                            "For emergencies, advise users to contact emergency services " +
+                            "or qualified medical professionals. Donor eligibility must " +
+                            "always be confirmed by qualified medical staff."
+                    }
+                });
+
+                // Success: stop retrying
+                break;
+
+            } catch (error) {
+
+                lastError = error;
+
+                const isTemporaryError =
+                    error.status === 503 ||
+                    error.status === 429 ||
+                    error.status === 500 ||
+                    error.status === 502 ||
+                    error.status === 504;
+
+                console.error(
+                    `Gemini attempt ${attempt} failed:`,
+                    error.message
+                );
+
+                if (!isTemporaryError || attempt === 3) {
+                    throw error;
+                }
+
+                // Wait 1 second, then 2 seconds
+                const delay = 1000 * Math.pow(2, attempt - 1);
+
+                console.log(`Retrying in ${delay} ms`);
+
+                await sleep(delay);
             }
-        });
+        }
 
-        const reply = response.text || "Sorry, I could not generate a response.";
+        if (!response) {
+            throw lastError || new Error("No response from Gemini");
+        }
 
-        res.json({
+        const reply =
+            response.text ||
+            "Sorry, I could not generate a response.";
+
+        return res.status(200).json({
             success: true,
             reply: reply,
             response: reply,
@@ -182,14 +231,25 @@ app.post("/chat", async (req, res) => {
         });
 
     } catch (error) {
+
         console.error("Gemini API error:", error);
 
-        res.status(500).json({
+        const status =
+            error.status === 503 ||
+            error.status === 429 ||
+            error.status === 500 ||
+            error.status === 502 ||
+            error.status === 504
+                ? 503
+                : 500;
+
+        return res.status(status).json({
             success: false,
-            error: "Chatbot service is temporarily unavailable"
+            error: "Chatbot service is temporarily unavailable. Please try again."
         });
     }
 });
+
 
 // ===============================
 // START SERVER
