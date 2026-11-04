@@ -23,10 +23,7 @@ const ai = new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY
 });
 
-// Retry delay helper
-const sleep = (ms) => {
-    return new Promise(resolve => setTimeout(resolve, ms));
-};
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 // =====================================
 // HOME API
@@ -39,7 +36,8 @@ app.get("/", (req, res) => {
         services: {
             database: "Aiven MySQL",
             chatbot: "Gemini AI",
-            login: "Available"
+            login: "Available",
+            profile: "Available"
         }
     });
 });
@@ -68,7 +66,6 @@ app.get("/api/db-test", async (req, res) => {
         });
 
     } catch (error) {
-
         console.error("Database test error:", error);
 
         return res.status(500).json({
@@ -77,15 +74,12 @@ app.get("/api/db-test", async (req, res) => {
         });
 
     } finally {
-
-        if (connection) {
-            connection.release();
-        }
+        if (connection) connection.release();
     }
 });
 
 // =====================================
-// BLOODBY LOGIN API
+// LOGIN API
 // =====================================
 
 app.post("/api/login", async (req, res) => {
@@ -102,7 +96,6 @@ app.post("/api/login", async (req, res) => {
     let connection;
 
     try {
-
         connection = await db.getConnection();
 
         const [users] = await connection.execute(
@@ -134,7 +127,6 @@ app.post("/api/login", async (req, res) => {
         });
 
     } catch (error) {
-
         console.error("Login API error:", error);
 
         return res.status(500).json({
@@ -143,10 +135,241 @@ app.post("/api/login", async (req, res) => {
         });
 
     } finally {
+        if (connection) connection.release();
+    }
+});
 
-        if (connection) {
-            connection.release();
+// =====================================
+// GET PROFILE API
+// =====================================
+
+app.get("/api/profile/:mobile", async (req, res) => {
+
+    const mobile = req.params.mobile;
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [users] = await connection.execute(
+            `SELECT username, mobile, gmail, dob, gender,
+                    blood_group, state, district, pincode,
+                    is_donor, is_online, is_available,
+                    latitude, longitude
+             FROM signup
+             WHERE mobile = ?`,
+            [mobile]
+        );
+
+        if (users.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found"
+            });
         }
+
+        return res.status(200).json({
+            success: true,
+            message: "Profile loaded successfully",
+            user: users[0]
+        });
+
+    } catch (error) {
+        console.error("Profile API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Profile loading failed"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
+// UPDATE PROFILE API
+// =====================================
+
+app.put("/api/profile/:mobile", async (req, res) => {
+
+    const originalMobile = req.params.mobile;
+
+    const {
+        username,
+        mobile,
+        dob,
+        blood_group,
+        state,
+        district,
+        pincode
+    } = req.body;
+
+    if (
+        !username || !mobile || !dob ||
+        !blood_group || !state || !district || !pincode
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Please fill all profile fields"
+        });
+    }
+
+    if (!/^\d{10,15}$/.test(String(mobile).trim())) {
+        return res.status(400).json({
+            success: false,
+            message: "Enter a valid mobile number"
+        });
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dob))) {
+        return res.status(400).json({
+            success: false,
+            message: "Date of birth must use YYYY-MM-DD format"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Check original user
+        const [existingUser] = await connection.execute(
+            "SELECT mobile FROM signup WHERE mobile = ?",
+            [originalMobile]
+        );
+
+        if (existingUser.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Original user account not found"
+            });
+        }
+
+        // Check whether another account uses the new mobile
+        const [duplicateUser] = await connection.execute(
+            `SELECT mobile FROM signup
+             WHERE mobile = ? AND mobile <> ?`,
+            [mobile, originalMobile]
+        );
+
+        if (duplicateUser.length > 0) {
+            return res.status(409).json({
+                success: false,
+                message: "This mobile number is already registered"
+            });
+        }
+
+        await connection.execute(
+            `UPDATE signup
+             SET username = ?,
+                 mobile = ?,
+                 dob = ?,
+                 blood_group = ?,
+                 state = ?,
+                 district = ?,
+                 pincode = ?
+             WHERE mobile = ?`,
+            [
+                username.trim(),
+                String(mobile).trim(),
+                dob,
+                blood_group,
+                state,
+                district,
+                String(pincode).trim(),
+                originalMobile
+            ]
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Profile updated successfully",
+            mobile: String(mobile).trim()
+        });
+
+    } catch (error) {
+        console.error("Update profile API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Profile update failed"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
+// DONOR STATUS API
+// =====================================
+
+app.patch("/api/profile/donor-status", async (req, res) => {
+
+    const { mobile, is_donor } = req.body;
+
+    if (
+        !mobile ||
+        (Number(is_donor) !== 0 && Number(is_donor) !== 1)
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Mobile and valid donor status are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [result] = await connection.execute(
+            `UPDATE signup
+             SET is_donor = ?,
+                 is_available = ?
+             WHERE mobile = ?`,
+            [
+                Number(is_donor),
+                Number(is_donor),
+                mobile
+            ]
+        );
+
+        if (result.affectedRows === 0) {
+            const [users] = await connection.execute(
+                "SELECT mobile FROM signup WHERE mobile = ?",
+                [mobile]
+            );
+
+            if (users.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: "User account not found"
+                });
+            }
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: Number(is_donor) === 1
+                ? "Donor availability enabled"
+                : "Donor availability disabled",
+            is_donor: Number(is_donor)
+        });
+
+    } catch (error) {
+        console.error("Donor status API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not update donor status"
+        });
+
+    } finally {
+        if (connection) connection.release();
     }
 });
 
@@ -157,10 +380,8 @@ app.post("/api/login", async (req, res) => {
 app.post("/chat", async (req, res) => {
 
     try {
-
         const { message } = req.body;
 
-        // Validate message
         if (
             !message ||
             typeof message !== "string" ||
@@ -175,11 +396,9 @@ app.post("/chat", async (req, res) => {
         let response;
         let lastError;
 
-        // Maximum 3 attempts
         for (let attempt = 1; attempt <= 3; attempt++) {
 
             try {
-
                 console.log(`Gemini attempt ${attempt}/3`);
 
                 response = await ai.models.generateContent({
@@ -202,8 +421,6 @@ app.post("/chat", async (req, res) => {
                 });
 
                 console.log("Gemini response received successfully.");
-
-                // Stop retrying after success
                 break;
 
             } catch (error) {
@@ -213,11 +430,7 @@ app.post("/chat", async (req, res) => {
                 const status = Number(error.status);
 
                 const isTemporaryError = [
-                    429,
-                    500,
-                    502,
-                    503,
-                    504
+                    429, 500, 502, 503, 504
                 ].includes(status);
 
                 console.error(
@@ -225,12 +438,10 @@ app.post("/chat", async (req, res) => {
                     error.message
                 );
 
-                // Do not retry permanent errors
                 if (!isTemporaryError || attempt === 3) {
                     throw error;
                 }
 
-                // Wait 1 second, then 2 seconds
                 const delay = 1000 * Math.pow(2, attempt - 1);
 
                 console.log(`Retrying Gemini in ${delay} ms`);
@@ -240,7 +451,9 @@ app.post("/chat", async (req, res) => {
         }
 
         if (!response) {
-            throw lastError || new Error("No response received from Gemini");
+            throw lastError || new Error(
+                "No response received from Gemini"
+            );
         }
 
         const reply =
@@ -263,7 +476,7 @@ app.post("/chat", async (req, res) => {
         if (status === 404) {
             return res.status(503).json({
                 success: false,
-                error: "The configured AI model is unavailable. Please check the Gemini model configuration."
+                error: "The configured AI model is unavailable. Check the Gemini model configuration."
             });
         }
 
@@ -282,7 +495,19 @@ app.post("/chat", async (req, res) => {
 });
 
 // =====================================
-// START SERVER
+// UNKNOWN API ROUTE HANDLER
+// =====================================
+
+app.use((req, res) => {
+    return res.status(404).json({
+        success: false,
+        message: "API route not found",
+        path: req.originalUrl
+    });
+});
+
+// =====================================
+// SERVER START
 // =====================================
 
 app.listen(PORT, "0.0.0.0", () => {
@@ -295,6 +520,9 @@ app.listen(PORT, "0.0.0.0", () => {
     console.log("Database: Aiven MySQL");
     console.log("Chatbot: Gemini AI");
     console.log("Login API: /api/login");
+    console.log("Profile API: /api/profile/:mobile");
+    console.log("Update Profile API: PUT /api/profile/:mobile");
+    console.log("Donor Status API: PATCH /api/profile/donor-status");
     console.log("Chat API: /chat");
 
     console.log("--------------------------------");
