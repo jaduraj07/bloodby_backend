@@ -9,10 +9,6 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// =====================================
-// MIDDLEWARE
-// =====================================
-
 app.use(express.json({ limit: "1mb" }));
 
 // =====================================
@@ -38,7 +34,9 @@ app.get("/", (req, res) => {
             chatbot: "Gemini AI",
             login: "Available",
             registration: "Available",
-            profile: "Available"
+            profile: "Available",
+            donors: "Available",
+            donorRequests: "Available"
         }
     });
 });
@@ -83,7 +81,6 @@ app.get("/api/db-test", async (req, res) => {
 // =====================================
 
 app.post("/api/login", async (req, res) => {
-
     const { mobile, password } = req.body;
 
     if (!mobile || !password) {
@@ -144,7 +141,6 @@ app.post("/api/login", async (req, res) => {
 // =====================================
 
 app.post("/api/register", async (req, res) => {
-
     const {
         username,
         mobile,
@@ -159,7 +155,6 @@ app.post("/api/register", async (req, res) => {
         confirm_password
     } = req.body;
 
-    // Check required fields
     if (
         !username || !mobile || !gmail || !dob ||
         !gender || !blood_group || !state ||
@@ -172,7 +167,6 @@ app.post("/api/register", async (req, res) => {
         });
     }
 
-    // Validate mobile
     if (!/^\d{10}$/.test(String(mobile).trim())) {
         return res.status(400).json({
             success: false,
@@ -180,7 +174,6 @@ app.post("/api/register", async (req, res) => {
         });
     }
 
-    // Validate date format
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dob))) {
         return res.status(400).json({
             success: false,
@@ -188,7 +181,6 @@ app.post("/api/register", async (req, res) => {
         });
     }
 
-    // Validate password
     if (String(password).length < 6) {
         return res.status(400).json({
             success: false,
@@ -208,7 +200,6 @@ app.post("/api/register", async (req, res) => {
     try {
         connection = await db.getConnection();
 
-        // Check duplicate mobile and email
         const [existingUsers] = await connection.execute(
             `SELECT mobile, gmail
              FROM signup
@@ -220,7 +211,6 @@ app.post("/api/register", async (req, res) => {
         );
 
         if (existingUsers.length > 0) {
-
             const mobileExists = existingUsers.some(
                 user => String(user.mobile) === String(mobile).trim()
             );
@@ -240,7 +230,6 @@ app.post("/api/register", async (req, res) => {
             });
         }
 
-        // Insert new user into signup table
         await connection.execute(
             `INSERT INTO signup
             (
@@ -295,7 +284,6 @@ app.post("/api/register", async (req, res) => {
 // =====================================
 
 app.get("/api/profile/:mobile", async (req, res) => {
-
     const mobile = req.params.mobile;
 
     let connection;
@@ -344,7 +332,6 @@ app.get("/api/profile/:mobile", async (req, res) => {
 // =====================================
 
 app.put("/api/profile/:mobile", async (req, res) => {
-
     const originalMobile = req.params.mobile;
 
     const {
@@ -386,7 +373,6 @@ app.put("/api/profile/:mobile", async (req, res) => {
     try {
         connection = await db.getConnection();
 
-        // Check original user
         const [existingUser] = await connection.execute(
             "SELECT mobile FROM signup WHERE mobile = ?",
             [originalMobile]
@@ -399,7 +385,6 @@ app.put("/api/profile/:mobile", async (req, res) => {
             });
         }
 
-        // Check duplicate mobile
         const [duplicateUser] = await connection.execute(
             `SELECT mobile FROM signup
              WHERE mobile = ? AND mobile <> ?`,
@@ -459,7 +444,6 @@ app.put("/api/profile/:mobile", async (req, res) => {
 // =====================================
 
 app.patch("/api/profile/donor-status", async (req, res) => {
-
     const { mobile, is_donor } = req.body;
 
     if (
@@ -525,11 +509,297 @@ app.patch("/api/profile/donor-status", async (req, res) => {
 });
 
 // =====================================
+// GET DONORS API
+// =====================================
+
+app.get("/api/donors", async (req, res) => {
+    let connection;
+
+    try {
+        const bloodGroup = String(
+            req.query.blood_group || ""
+        ).trim();
+
+        connection = await db.getConnection();
+
+        let sql = `
+            SELECT username, mobile, blood_group,
+                   latitude, longitude, is_online
+            FROM signup
+            WHERE is_donor = 1
+              AND latitude IS NOT NULL
+              AND longitude IS NOT NULL
+        `;
+
+        const params = [];
+
+        if (bloodGroup && bloodGroup.toUpperCase() !== "ALL") {
+            sql += " AND UPPER(TRIM(blood_group)) = ?";
+            params.push(bloodGroup.toUpperCase());
+        }
+
+        const [donors] = await connection.execute(sql, params);
+
+        return res.status(200).json({
+            success: true,
+            message: "Donors loaded successfully",
+            donors: donors
+        });
+
+    } catch (error) {
+        console.error("Get donors API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not load donors"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
+// SEND DONOR REQUEST API
+// =====================================
+
+app.post("/api/donor-requests", async (req, res) => {
+    const patientMobile = String(
+        req.body.patient_mobile || ""
+    ).trim();
+
+    const donorMobile = String(
+        req.body.donor_mobile || ""
+    ).trim();
+
+    if (!patientMobile || !donorMobile) {
+        return res.status(400).json({
+            success: false,
+            message: "Patient and donor mobile numbers are required"
+        });
+    }
+
+    if (patientMobile === donorMobile) {
+        return res.status(400).json({
+            success: false,
+            message: "You cannot send a request to yourself"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Verify patient
+        const [patients] = await connection.execute(
+            `SELECT username, blood_group
+             FROM signup
+             WHERE mobile = ?`,
+            [patientMobile]
+        );
+
+        if (patients.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Patient account not found"
+            });
+        }
+
+        // Verify donor
+        const [donors] = await connection.execute(
+            `SELECT mobile, is_donor, is_online
+             FROM signup
+             WHERE mobile = ?`,
+            [donorMobile]
+        );
+
+        if (
+            donors.length === 0 ||
+            Number(donors[0].is_donor) !== 1
+        ) {
+            return res.status(404).json({
+                success: false,
+                message: "Donor account not found"
+            });
+        }
+
+        if (Number(donors[0].is_online) !== 1) {
+            return res.status(400).json({
+                success: false,
+                message: "This donor is currently unavailable"
+            });
+        }
+
+        // Prevent duplicate pending requests
+        const [existing] = await connection.execute(
+            `SELECT request_id
+             FROM donor_request
+             WHERE patient_mobile = ?
+               AND donor_mobile = ?
+               AND status = 'PENDING'`,
+            [patientMobile, donorMobile]
+        );
+
+        if (existing.length > 0) {
+            return res.status(409).json({
+                success: false,
+                message: "You already have a pending request for this donor"
+            });
+        }
+
+        const patient = patients[0];
+
+        await connection.execute(
+            `INSERT INTO donor_request
+             (patient_mobile, donor_mobile, patient_name,
+              patient_blood_group, status)
+             VALUES (?, ?, ?, ?, 'PENDING')`,
+            [
+                patientMobile,
+                donorMobile,
+                patient.username,
+                patient.blood_group || ""
+            ]
+        );
+
+        return res.status(201).json({
+            success: true,
+            message: "Donor request sent successfully"
+        });
+
+    } catch (error) {
+        console.error("Send donor request API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not send donor request"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
+// GET REQUESTS RECEIVED BY A DONOR
+// =====================================
+
+app.get("/api/donor-requests/:donorMobile", async (req, res) => {
+    const donorMobile = req.params.donorMobile;
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [requests] = await connection.execute(
+            `SELECT request_id, patient_mobile, donor_mobile,
+                    patient_name, patient_blood_group,
+                    status, created_at
+             FROM donor_request
+             WHERE donor_mobile = ?
+             ORDER BY created_at DESC`,
+            [donorMobile]
+        );
+
+        return res.status(200).json({
+            success: true,
+            requests: requests
+        });
+
+    } catch (error) {
+        console.error("Get donor requests API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not load donor requests"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
+// ACCEPT OR REJECT DONOR REQUEST
+// Android uses POST to avoid PATCH compatibility issues.
+// =====================================
+
+app.post("/api/donor-requests/:requestId/status", async (req, res) => {
+    const requestId = Number(req.params.requestId);
+
+    const donorMobile = String(
+        req.body.donor_mobile || ""
+    ).trim();
+
+    const status = String(
+        req.body.status || ""
+    ).toUpperCase();
+
+    if (!Number.isInteger(requestId) || requestId <= 0) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid request ID"
+        });
+    }
+
+    if (
+        !donorMobile ||
+        !["ACCEPTED", "REJECTED"].includes(status)
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Donor mobile and valid status are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [result] = await connection.execute(
+            `UPDATE donor_request
+             SET status = ?
+             WHERE request_id = ?
+               AND donor_mobile = ?
+               AND status = 'PENDING'`,
+            [status, requestId, donorMobile]
+        );
+
+        if (result.affectedRows === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Pending request not found"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: status === "ACCEPTED"
+                ? "Donor request accepted"
+                : "Donor request rejected"
+        });
+
+    } catch (error) {
+        console.error("Update donor request API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not update donor request"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
 // GEMINI AI CHATBOT API
 // =====================================
 
 app.post("/chat", async (req, res) => {
-
     try {
         const { message } = req.body;
 
@@ -548,16 +818,12 @@ app.post("/chat", async (req, res) => {
         let lastError;
 
         for (let attempt = 1; attempt <= 3; attempt++) {
-
             try {
                 console.log(`Gemini attempt ${attempt}/3`);
 
                 response = await ai.models.generateContent({
-
                     model: "gemini-3.8-flash",
-
                     contents: message.trim(),
-
                     config: {
                         systemInstruction:
                             "You are BloodBy AI, a helpful blood donation assistant. " +
@@ -575,7 +841,6 @@ app.post("/chat", async (req, res) => {
                 break;
 
             } catch (error) {
-
                 lastError = error;
 
                 const status = Number(error.status);
@@ -607,8 +872,7 @@ app.post("/chat", async (req, res) => {
             );
         }
 
-        const reply =
-            response.text ||
+        const reply = response.text ||
             "Sorry, I could not generate a response.";
 
         return res.status(200).json({
@@ -619,7 +883,6 @@ app.post("/chat", async (req, res) => {
         });
 
     } catch (error) {
-
         console.error("Gemini API error:", error);
 
         const status = Number(error.status);
@@ -662,7 +925,6 @@ app.use((req, res) => {
 // =====================================
 
 app.listen(PORT, "0.0.0.0", () => {
-
     console.log("--------------------------------");
     console.log("BloodBy Backend Started");
     console.log("--------------------------------");
@@ -675,6 +937,8 @@ app.listen(PORT, "0.0.0.0", () => {
     console.log("Profile API: /api/profile/:mobile");
     console.log("Update Profile API: PUT /api/profile/:mobile");
     console.log("Donor Status API: PATCH /api/profile/donor-status");
+    console.log("Donors API: GET /api/donors");
+    console.log("Donor Requests API: /api/donor-requests");
     console.log("Chat API: /chat");
 
     console.log("--------------------------------");
