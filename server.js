@@ -591,7 +591,6 @@ app.post("/api/donor-requests", async (req, res) => {
     try {
         connection = await db.getConnection();
 
-        // Verify patient
         const [patients] = await connection.execute(
             `SELECT username, blood_group
              FROM signup
@@ -606,7 +605,6 @@ app.post("/api/donor-requests", async (req, res) => {
             });
         }
 
-        // Verify donor
         const [donors] = await connection.execute(
             `SELECT mobile, is_donor, is_online
              FROM signup
@@ -631,7 +629,6 @@ app.post("/api/donor-requests", async (req, res) => {
             });
         }
 
-        // Prevent duplicate pending requests
         const [existing] = await connection.execute(
             `SELECT request_id
              FROM donor_request
@@ -722,8 +719,69 @@ app.get("/api/donor-requests/:donorMobile", async (req, res) => {
 });
 
 // =====================================
+// GET REQUESTS SENT BY A PATIENT
+// =====================================
+
+app.get("/api/patient-requests/:patientMobile", async (req, res) => {
+    const patientMobile = String(
+        req.params.patientMobile || ""
+    ).trim();
+
+    if (!patientMobile) {
+        return res.status(400).json({
+            success: false,
+            message: "Patient mobile number is required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [requests] = await connection.execute(
+            `SELECT
+                dr.request_id,
+                dr.patient_mobile,
+                dr.donor_mobile,
+                dr.patient_name,
+                dr.patient_blood_group,
+                dr.status,
+                dr.created_at,
+                s.username AS donor_name,
+                s.blood_group AS donor_blood_group,
+                s.is_online AS donor_is_online
+             FROM donor_request dr
+             LEFT JOIN signup s
+                ON s.mobile = dr.donor_mobile
+             WHERE dr.patient_mobile = ?
+             ORDER BY dr.created_at DESC`,
+            [patientMobile]
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Patient requests loaded successfully",
+            requests: requests
+        });
+
+    } catch (error) {
+        console.error("Get patient requests API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not load sent requests"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
+// =====================================
 // ACCEPT OR REJECT DONOR REQUEST
-// Android uses POST to avoid PATCH compatibility issues.
 // =====================================
 
 app.post("/api/donor-requests/:requestId/status", async (req, res) => {
@@ -939,6 +997,7 @@ app.listen(PORT, "0.0.0.0", () => {
     console.log("Donor Status API: PATCH /api/profile/donor-status");
     console.log("Donors API: GET /api/donors");
     console.log("Donor Requests API: /api/donor-requests");
+    console.log("Patient Requests API: GET /api/patient-requests/:patientMobile");
     console.log("Chat API: /chat");
 
     console.log("--------------------------------");
