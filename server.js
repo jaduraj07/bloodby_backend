@@ -37,6 +37,7 @@ app.get("/", (req, res) => {
             database: "Aiven MySQL",
             chatbot: "Gemini AI",
             login: "Available",
+            registration: "Available",
             profile: "Available"
         }
     });
@@ -47,7 +48,6 @@ app.get("/", (req, res) => {
 // =====================================
 
 app.get("/api/db-test", async (req, res) => {
-
     let connection;
 
     try {
@@ -132,6 +132,157 @@ app.post("/api/login", async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Server error. Please try again."
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
+// REGISTRATION API
+// =====================================
+
+app.post("/api/register", async (req, res) => {
+
+    const {
+        username,
+        mobile,
+        gmail,
+        dob,
+        gender,
+        blood_group,
+        state,
+        district,
+        pincode,
+        password,
+        confirm_password
+    } = req.body;
+
+    // Check required fields
+    if (
+        !username || !mobile || !gmail || !dob ||
+        !gender || !blood_group || !state ||
+        !district || !pincode || !password ||
+        !confirm_password
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Please fill all required fields"
+        });
+    }
+
+    // Validate mobile
+    if (!/^\d{10}$/.test(String(mobile).trim())) {
+        return res.status(400).json({
+            success: false,
+            message: "Enter a valid 10-digit mobile number"
+        });
+    }
+
+    // Validate date format
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dob))) {
+        return res.status(400).json({
+            success: false,
+            message: "Date of birth must use YYYY-MM-DD format"
+        });
+    }
+
+    // Validate password
+    if (String(password).length < 6) {
+        return res.status(400).json({
+            success: false,
+            message: "Password must be at least 6 characters"
+        });
+    }
+
+    if (password !== confirm_password) {
+        return res.status(400).json({
+            success: false,
+            message: "Passwords do not match"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Check duplicate mobile and email
+        const [existingUsers] = await connection.execute(
+            `SELECT mobile, gmail
+             FROM signup
+             WHERE mobile = ? OR gmail = ?`,
+            [
+                String(mobile).trim(),
+                String(gmail).trim()
+            ]
+        );
+
+        if (existingUsers.length > 0) {
+
+            const mobileExists = existingUsers.some(
+                user => String(user.mobile) === String(mobile).trim()
+            );
+
+            const gmailExists = existingUsers.some(
+                user => String(user.gmail).toLowerCase() ===
+                    String(gmail).trim().toLowerCase()
+            );
+
+            return res.status(409).json({
+                success: false,
+                message: mobileExists
+                    ? "Mobile number is already registered"
+                    : gmailExists
+                        ? "Email is already registered"
+                        : "Account already exists"
+            });
+        }
+
+        // Insert new user into signup table
+        await connection.execute(
+            `INSERT INTO signup
+            (
+                username,
+                mobile,
+                gmail,
+                dob,
+                gender,
+                blood_group,
+                state,
+                district,
+                pincode,
+                password,
+                confirm_password
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+                String(username).trim(),
+                String(mobile).trim(),
+                String(gmail).trim(),
+                dob,
+                gender,
+                blood_group,
+                String(state).trim(),
+                String(district).trim(),
+                String(pincode).trim(),
+                password,
+                confirm_password
+            ]
+        );
+
+        return res.status(201).json({
+            success: true,
+            message: "Registration successful"
+        });
+
+    } catch (error) {
+        console.error("Registration API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Registration failed. Please try again."
         });
 
     } finally {
@@ -248,7 +399,7 @@ app.put("/api/profile/:mobile", async (req, res) => {
             });
         }
 
-        // Check whether another account uses the new mobile
+        // Check duplicate mobile
         const [duplicateUser] = await connection.execute(
             `SELECT mobile FROM signup
              WHERE mobile = ? AND mobile <> ?`,
@@ -520,6 +671,7 @@ app.listen(PORT, "0.0.0.0", () => {
     console.log("Database: Aiven MySQL");
     console.log("Chatbot: Gemini AI");
     console.log("Login API: /api/login");
+    console.log("Registration API: POST /api/register");
     console.log("Profile API: /api/profile/:mobile");
     console.log("Update Profile API: PUT /api/profile/:mobile");
     console.log("Donor Status API: PATCH /api/profile/donor-status");
