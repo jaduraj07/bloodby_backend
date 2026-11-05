@@ -1,7 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
-import admin from "firebase-admin";
+// import admin from "firebase-admin";
 import db from "./db.js";
 
 dotenv.config();
@@ -855,6 +855,83 @@ app.get("/api/donor-requests/:donorMobile", async (req, res) => {
 });
 
 // =====================================
+// SAVE FIXED MEETING LOCATION
+// =====================================
+
+app.post("/api/donor-requests/:requestId/meeting-location",
+async (req, res) => {
+
+    const requestId = Number(req.params.requestId);
+    const donorMobile = String(req.body.donor_mobile || "").trim();
+
+    const latitude = Number(req.body.latitude);
+    const longitude = Number(req.body.longitude);
+    const address = String(req.body.address || "").trim();
+
+    if (
+        !Number.isInteger(requestId) ||
+        requestId <= 0 ||
+        !donorMobile ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 ||
+        longitude < -180 || longitude > 180 ||
+        !address
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid meeting location details"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [result] = await connection.execute(
+            `UPDATE donor_request
+             SET meeting_latitude = ?,
+                 meeting_longitude = ?,
+                 meeting_address = ?
+             WHERE request_id = ?
+               AND donor_mobile = ?
+               AND status = 'ACCEPTED'`,
+            [
+                latitude,
+                longitude,
+                address,
+                requestId,
+                donorMobile
+            ]
+        );
+
+        if (result.affectedRows === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Accepted donor request not found"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Meeting location saved successfully"
+        });
+
+    } catch (error) {
+        console.error("Save meeting location error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not save meeting location"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+// =====================================
 // GET REQUESTS SENT BY A PATIENT
 // =====================================
 
@@ -884,6 +961,9 @@ app.get("/api/patient-requests/:patientMobile", async (req, res) => {
       dr.patient_blood_group,
       dr.status,
       dr.created_at,
+      dr.meeting_latitude,
+      dr.meeting_longitude,
+      dr.meeting_address,
       s.username AS donor_name,
       s.blood_group AS donor_blood_group,
       s.is_online AS donor_is_online
@@ -1206,6 +1286,7 @@ app.use((req, res) => {
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------");
+
   console.log("BloodBy Backend Started");
   console.log("--------------------------------");
 
