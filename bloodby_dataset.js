@@ -174,5 +174,55 @@ export const FAQS = [
     question: "Why is blood donation important?",
     keywords: ["importance", "why donate", "benefits", "save lives"],
     answer: "Donated blood can help patients who need transfusions during surgery, serious injuries, childbirth complications and certain medical treatments. One donation may help more than one patient, depending on how it is processed."
+  },
+  {
+    id: 26,
+    category: "About BloodBy",
+    question: "Who are you?",
+    keywords: ["who are you", "what are you", "introduce yourself", "your name"],
+    answer: "Hello! 👋 I am BloodBy Assistant, your blood donation guide. I can help you learn about blood groups, donor eligibility, blood donation, safety and how to use the BloodBy app."
+  },
+  {
+    id: 27,
+    category: "About BloodBy",
+    question: "What can you do?",
+    keywords: ["what can you do", "how can you help", "your features", "help me"],
+    answer: "I can answer questions about blood groups, blood donation, donor eligibility, preparation, aftercare and BloodBy app features. Ask me anything related to blood donation!"
+  },
+  {
+    id: 28,
+    category: "About BloodBy",
+    question: "Are you a real person?",
+    keywords: ["are you human", "are you real", "real person", "robot"],
+    answer: "I am BloodBy Assistant, a computer-based chatbot. I am not a human doctor, but I can provide general information about blood donation."
+  },
+  {
+    id: 29,
+    category: "About BloodBy",
+    question: "What is your name?",
+    keywords: ["your name", "name", "who should i call you"],
+    answer: "My name is BloodBy Assistant! 😊 I am here to guide you with blood donation information."
+  },
+  {
+    id: 30,
+    category: "About BloodBy",
+    question: "Can you give medical advice?",
+    keywords: ["medical advice", "are you a doctor", "diagnose", "medical help"],
+    answer: "I can provide general blood donation information, but I am not a doctor. Please consult qualified medical professionals for personal medical advice and donation eligibility."
+  },
+  {
+    id: 31,
+    category: "General",
+    question: "Thank you",
+    keywords: ["thank you", "thanks", "thankyou"],
+    answer: "You're welcome! ❤️ Remember, every donation can make a difference. Give Blood, Save Lives!"
+  },
+  {
+    id: 32,
+    category: "General",
+    question: "Goodbye",
+    keywords: ["bye", "goodbye", "see you"],
+    answer: "Goodbye! 👋 Take care and keep spreading awareness about blood donation. Give Blood, Save Lives!"
   }
+
 ];
