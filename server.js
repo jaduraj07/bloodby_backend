@@ -1,7 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
-// import admin from "firebase-admin";
+import admin from "firebase-admin";
 import db from "./db.js";
 
 dotenv.config();
@@ -814,45 +814,65 @@ app.post("/api/donor-requests", async (req, res) => {
   }
 });
 
+
 // =====================================
 // GET REQUESTS RECEIVED BY A DONOR
 // =====================================
 
 app.get("/api/donor-requests/:donorMobile", async (req, res) => {
-  const donorMobile = req.params.donorMobile;
+    const donorMobile = String(req.params.donorMobile || "").trim();
 
-  let connection;
+    if (!donorMobile) {
+        return res.status(400).json({
+            success: false,
+            message: "Donor mobile number is required"
+        });
+    }
 
-  try {
-    connection = await db.getConnection();
+    let connection;
 
-    const [requests] = await connection.execute(
-      `SELECT request_id, patient_mobile, donor_mobile,
-      patient_name, patient_blood_group,
-      status, created_at
-      FROM donor_request
-      WHERE donor_mobile = ?
-      ORDER BY created_at DESC`,
-      [donorMobile]
-    );
+    try {
+        connection = await db.getConnection();
 
-    return res.status(200).json({
-      success: true,
-      requests: requests
-    });
+        const [requests] = await connection.execute(
+            `SELECT
+                request_id,
+                patient_mobile,
+                donor_mobile,
+                patient_name,
+                patient_blood_group,
+                status,
+                created_at,
+                meeting_latitude,
+                meeting_longitude,
+                meeting_address
+             FROM donor_request
+             WHERE donor_mobile = ?
+             ORDER BY created_at DESC`,
+            [donorMobile]
+        );
 
-  } catch (error) {
-    console.error("Get donor requests API error:", error);
+        return res.status(200).json({
+            success: true,
+            message: "Donor requests loaded successfully",
+            requests: requests
+        });
 
-    return res.status(500).json({
-      success: false,
-      message: "Could not load donor requests"
-    });
+    } catch (error) {
+        console.error("Get donor requests API error:", error);
 
-  } finally {
-    if (connection) connection.release();
-  }
+        return res.status(500).json({
+            success: false,
+            message: "Could not load donor requests"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
 });
+
 
 
 // =====================================
@@ -1140,7 +1160,7 @@ app.post("/chat", async (req, res) => {
         console.log(`Gemini attempt ${attempt}/3`);
 
         response = await ai.models.generateContent({
-          model: "gemini-2.5-flash",
+          model: "gemini-3.8-flash",
           contents: message.trim(),
           config: {
             systemInstruction:
