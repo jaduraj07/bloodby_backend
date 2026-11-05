@@ -854,6 +854,7 @@ app.get("/api/donor-requests/:donorMobile", async (req, res) => {
   }
 });
 
+
 // =====================================
 // SAVE FIXED MEETING LOCATION
 // =====================================
@@ -874,8 +875,10 @@ async (req, res) => {
         !donorMobile ||
         !Number.isFinite(latitude) ||
         !Number.isFinite(longitude) ||
-        latitude < -90 || latitude > 90 ||
-        longitude < -180 || longitude > 180 ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180 ||
         !address
     ) {
         return res.status(400).json({
@@ -889,7 +892,25 @@ async (req, res) => {
     try {
         connection = await db.getConnection();
 
-        const [result] = await connection.execute(
+        // Verify that this donor owns an accepted request.
+        const [requests] = await connection.execute(
+            `SELECT request_id
+             FROM donor_request
+             WHERE request_id = ?
+               AND donor_mobile = ?
+               AND status = 'ACCEPTED'`,
+            [requestId, donorMobile]
+        );
+
+        if (requests.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Accepted donor request not found"
+            });
+        }
+
+        // Save or update the meeting location.
+        await connection.execute(
             `UPDATE donor_request
              SET meeting_latitude = ?,
                  meeting_longitude = ?,
@@ -905,13 +926,6 @@ async (req, res) => {
                 donorMobile
             ]
         );
-
-        if (result.affectedRows === 0) {
-            return res.status(404).json({
-                success: false,
-                message: "Accepted donor request not found"
-            });
-        }
 
         return res.status(200).json({
             success: true,
@@ -930,6 +944,7 @@ async (req, res) => {
         if (connection) connection.release();
     }
 });
+
 
 // =====================================
 // GET REQUESTS SENT BY A PATIENT
@@ -953,27 +968,27 @@ app.get("/api/patient-requests/:patientMobile", async (req, res) => {
     connection = await db.getConnection();
 
     const [requests] = await connection.execute(
-      `SELECT
-      dr.request_id,
-      dr.patient_mobile,
-      dr.donor_mobile,
-      dr.patient_name,
-      dr.patient_blood_group,
-      dr.status,
-      dr.created_at,
-      dr.meeting_latitude,
-      dr.meeting_longitude,
-      dr.meeting_address,
-      s.username AS donor_name,
-      s.blood_group AS donor_blood_group,
-      s.is_online AS donor_is_online
-      FROM donor_request dr
-      LEFT JOIN signup s
-      ON s.mobile = dr.donor_mobile
-      WHERE dr.patient_mobile = ?
-      ORDER BY dr.created_at DESC`,
-      [patientMobile]
-    );
+    `SELECT
+        dr.request_id,
+        dr.patient_mobile,
+        dr.donor_mobile,
+        dr.patient_name,
+        dr.patient_blood_group,
+        dr.status,
+        dr.created_at,
+        dr.meeting_latitude,
+        dr.meeting_longitude,
+        dr.meeting_address,
+        s.username AS donor_name,
+        s.blood_group AS donor_blood_group,
+        s.is_online AS donor_is_online
+     FROM donor_request dr
+     LEFT JOIN signup s
+        ON s.mobile = dr.donor_mobile
+     WHERE dr.patient_mobile = ?
+     ORDER BY dr.created_at DESC`,
+    [patientMobile]
+);
 
     return res.status(200).json({
       success: true,
