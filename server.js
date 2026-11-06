@@ -3,6 +3,8 @@ import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
 import admin from "firebase-admin";
 import db from "./db.js";
+import nodemailer from "nodemailer";
+import crypto from "node:crypto";
 
 dotenv.config();
 
@@ -20,6 +22,45 @@ const ai = new GoogleGenAI({
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// =====================================
+// GMAIL OTP CONFIGURATION
+// =====================================
+
+const OTP_SECRET = process.env.OTP_SECRET;
+
+const mailTransporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || "smtp.gmail.com",
+    port: Number(process.env.SMTP_PORT || 465),
+    secure: Number(process.env.SMTP_PORT || 465) === 465,
+    auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_APP_PASSWORD
+    }
+});
+
+// Hash OTP and reset tokens
+function hashRecoveryValue(value) {
+    if (!OTP_SECRET) {
+        throw new Error("OTP_SECRET is not configured");
+    }
+
+    return crypto
+        .createHmac("sha256", OTP_SECRET)
+        .update(String(value))
+        .digest("hex");
+}
+
+// Safely compare two hashes
+function safeHashCompare(first, second) {
+    if (!first || !second) return false;
+
+    const a = Buffer.from(first, "hex");
+    const b = Buffer.from(second, "hex");
+
+    return a.length === b.length &&
+        crypto.timingSafeEqual(a, b);
+}
 
 // =====================================
 // FIREBASE ADMIN / PUSH NOTIFICATIONS
@@ -1197,6 +1238,424 @@ app.post("/chat", async (req, res) => {
     });
   }
 });
+
+// =====================================
+// GMAIL OTP PASSWORD RECOVERY
+// =====================================
+
+// =====================================
+// 1. REQUEST GMAIL OTP
+// =====================================
+
+app.post("/api/forgot-password/request-otp", async (req, res) => {
+    const gmail = String(req.body.gmail || "").trim().toLowerCase();
+
+    if (!gmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmail)) {
+        return res.status(400).json({
+            success: false,
+            message: "Enter a valid Gmail address"
+        });
+    }
+
+    if (!OTP_SECRET || !process.env.SMTP_USER ||
+        !process.env.SMTP_APP_PASSWORD) {
+        console.error("OTP environment configuration is incomplete.");
+
+        return res.status(500).json({
+            success: false,
+            message: "Email service is not configured"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Check whether this Gmail is registered
+        const [users] = await connection.execute(
+            `SELECT gmail FROM signup WHERE LOWER(gmail) = ?`,
+            [gmail]
+        );
+
+        // Generic response to avoid revealing registered accounts
+        if (users.length === 0) {
+            return res.status(200).json({
+                success: true,
+                message: "If this email is registered, an OTP will be sent."
+            });
+        }
+
+        // Check resend cooldown
+        const [existing] = await connection.execute(
+            `SELECT last_sent_at
+             FROM password_reset_otp
+             WHERE gmail = ?`,
+            [gmail]
+        );
+
+        if (existing.length > 0 && existing[0].last_sent_at) {
+            const elapsed =
+                Date.now() - new Date(existing[0].last_sent_at).getTime();
+
+            if (elapsed < 60000) {
+                const remaining = Math.ceil((60000 - elapsed) / 1000);
+
+                return res.status(429).json({
+                    success: false,
+                    message: `Please wait ${remaining} seconds before requesting another OTP.`
+                });
+            }
+        }
+
+        // Generate a cryptographically secure six-digit OTP
+        const otp = crypto.randomInt(100000, 1000000).toString();
+        const otpHash = hashRecoveryValue(otp);
+
+        // OTP valid for five minutes
+        const expiry = new Date(Date.now() + 5 * 60 * 1000);
+
+        await connection.execute(
+            `INSERT INTO password_reset_otp
+             (gmail, otp_hash, otp_expires_at, last_sent_at,
+              attempts, reset_token_hash, reset_expires_at)
+             VALUES (?, ?, ?, NOW(), 0, NULL, NULL)
+             ON DUPLICATE KEY UPDATE
+             otp_hash = VALUES(otp_hash),
+             otp_expires_at = VALUES(otp_expires_at),
+             last_sent_at = NOW(),
+             attempts = 0,
+             reset_token_hash = NULL,
+             reset_expires_at = NULL`,
+            [gmail, otpHash, expiry]
+        );
+
+        // Send OTP to the registered Gmail address
+        try {
+            await mailTransporter.sendMail({
+                from: `"BloodBy" <${process.env.SMTP_USER}>`,
+                to: gmail,
+                subject: "BloodBy - Password Reset OTP",
+                text:
+                    `Your BloodBy password reset OTP is ${otp}.\n\n` +
+                    `This OTP is valid for 5 minutes.\n` +
+                    `Do not share this OTP with anyone.`,
+                html: `
+                    <div style="font-family:Arial,sans-serif;padding:20px">
+                        <h2>BloodBy Password Recovery</h2>
+                        <p>Your password reset OTP is:</p>
+                        <h1 style="letter-spacing:6px">${otp}</h1>
+                        <p>This OTP is valid for <b>5 minutes</b>.</p>
+                        <p>Do not share this OTP with anyone.</p>
+                        <p>Thank you,<br>BloodBy Team</p>
+                    </div>
+                `
+            });
+        } catch (mailError) {
+            console.error("OTP email sending failed:", mailError.message);
+
+            await connection.execute(
+                `UPDATE password_reset_otp
+                 SET otp_hash = NULL,
+                     otp_expires_at = NULL,
+                     last_sent_at = NULL
+                 WHERE gmail = ?`,
+                [gmail]
+            );
+
+            return res.status(500).json({
+                success: false,
+                message: "Could not send OTP email. Please try again."
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "OTP sent successfully to your registered Gmail."
+        });
+
+    } catch (error) {
+        console.error("Request OTP API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not process OTP request"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// =====================================
+// 2. VERIFY GMAIL OTP
+// =====================================
+
+app.post("/api/forgot-password/verify-otp", async (req, res) => {
+    const gmail = String(req.body.gmail || "").trim().toLowerCase();
+    const otp = String(req.body.otp || "").trim();
+
+    if (!gmail || !/^\d{6}$/.test(otp)) {
+        return res.status(400).json({
+            success: false,
+            message: "Valid Gmail and six-digit OTP are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+
+        const [rows] = await connection.execute(
+            `SELECT otp_hash, otp_expires_at, attempts
+             FROM password_reset_otp
+             WHERE gmail = ?
+             FOR UPDATE`,
+            [gmail]
+        );
+
+        if (rows.length === 0 || !rows[0].otp_hash) {
+            await connection.rollback();
+
+            return res.status(400).json({
+                success: false,
+                message: "OTP not found. Please request a new OTP."
+            });
+        }
+
+        const record = rows[0];
+
+        if (new Date(record.otp_expires_at).getTime() < Date.now()) {
+            await connection.execute(
+                `UPDATE password_reset_otp
+                 SET otp_hash = NULL,
+                     otp_expires_at = NULL
+                 WHERE gmail = ?`,
+                [gmail]
+            );
+
+            await connection.commit();
+
+            return res.status(400).json({
+                success: false,
+                message: "OTP expired. Please request a new OTP."
+            });
+        }
+
+        if (Number(record.attempts) >= 5) {
+            await connection.execute(
+                `UPDATE password_reset_otp
+                 SET otp_hash = NULL,
+                     otp_expires_at = NULL
+                 WHERE gmail = ?`,
+                [gmail]
+            );
+
+            await connection.commit();
+
+            return res.status(429).json({
+                success: false,
+                message: "Too many incorrect attempts. Request a new OTP."
+            });
+        }
+
+        const enteredHash = hashRecoveryValue(otp);
+
+        if (!safeHashCompare(record.otp_hash, enteredHash)) {
+            await connection.execute(
+                `UPDATE password_reset_otp
+                 SET attempts = attempts + 1
+                 WHERE gmail = ?`,
+                [gmail]
+            );
+
+            await connection.commit();
+
+            return res.status(400).json({
+                success: false,
+                message: "Incorrect OTP. Please try again."
+            });
+        }
+
+        // Generate a secure password-reset token
+        const resetToken = crypto.randomBytes(32).toString("hex");
+        const resetTokenHash = hashRecoveryValue(resetToken);
+
+        // Reset token valid for ten minutes
+        const resetExpiry = new Date(Date.now() + 10 * 60 * 1000);
+
+        await connection.execute(
+            `UPDATE password_reset_otp
+             SET otp_hash = NULL,
+                 otp_expires_at = NULL,
+                 reset_token_hash = ?,
+                 reset_expires_at = ?
+             WHERE gmail = ?`,
+            [resetTokenHash, resetExpiry, gmail]
+        );
+
+        await connection.commit();
+
+        return res.status(200).json({
+            success: true,
+            message: "OTP verified successfully",
+            reset_token: resetToken
+        });
+
+    } catch (error) {
+        if (connection) await connection.rollback();
+
+        console.error("Verify OTP API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "OTP verification failed"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// =====================================
+// 3. RESET PASSWORD
+// =====================================
+
+app.post("/api/forgot-password/reset", async (req, res) => {
+    const gmail = String(req.body.gmail || "").trim().toLowerCase();
+    const resetToken = String(req.body.reset_token || "").trim();
+    const password = String(req.body.password || "");
+    const confirmPassword = String(req.body.confirm_password || "");
+
+    if (!gmail || !resetToken || !password || !confirmPassword) {
+        return res.status(400).json({
+            success: false,
+            message: "All fields are required"
+        });
+    }
+
+    if (password.length < 6) {
+        return res.status(400).json({
+            success: false,
+            message: "Password must contain at least 6 characters"
+        });
+    }
+
+    if (password !== confirmPassword) {
+        return res.status(400).json({
+            success: false,
+            message: "Passwords do not match"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+
+        const [rows] = await connection.execute(
+            `SELECT reset_token_hash, reset_expires_at
+             FROM password_reset_otp
+             WHERE gmail = ?
+             FOR UPDATE`,
+            [gmail]
+        );
+
+        if (rows.length === 0 || !rows[0].reset_token_hash) {
+            await connection.rollback();
+
+            return res.status(400).json({
+                success: false,
+                message: "Invalid or expired reset session. Verify your OTP again."
+            });
+        }
+
+        const record = rows[0];
+
+        if (new Date(record.reset_expires_at).getTime() < Date.now()) {
+            await connection.execute(
+                `DELETE FROM password_reset_otp WHERE gmail = ?`,
+                [gmail]
+            );
+
+            await connection.commit();
+
+            return res.status(400).json({
+                success: false,
+                message: "Reset session expired. Please request a new OTP."
+            });
+        }
+
+        const enteredTokenHash = hashRecoveryValue(resetToken);
+
+        if (!safeHashCompare(
+            record.reset_token_hash,
+            enteredTokenHash
+        )) {
+            await connection.rollback();
+
+            return res.status(400).json({
+                success: false,
+                message: "Invalid password reset token"
+            });
+        }
+
+        const [users] = await connection.execute(
+            `SELECT mobile FROM signup WHERE LOWER(gmail) = ?`,
+            [gmail]
+        );
+
+        if (users.length === 0) {
+            await connection.rollback();
+
+            return res.status(404).json({
+                success: false,
+                message: "User account not found"
+            });
+        }
+
+        // Keep compatibility with your existing login API.
+        // Your current login compares the stored password directly.
+        await connection.execute(
+            `UPDATE signup
+             SET password = ?, confirm_password = ?
+             WHERE LOWER(gmail) = ?`,
+            [password, confirmPassword, gmail]
+        );
+
+        // Make reset token unusable after successful password change
+        await connection.execute(
+            `DELETE FROM password_reset_otp WHERE gmail = ?`,
+            [gmail]
+        );
+
+        await connection.commit();
+
+        return res.status(200).json({
+            success: true,
+            message: "Password reset successfully. Please log in."
+        });
+
+    } catch (error) {
+        if (connection) await connection.rollback();
+
+        console.error("Reset password API error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not reset password"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
 
 // =====================================
 // UNKNOWN API ROUTE HANDLER
