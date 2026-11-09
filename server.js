@@ -1,6 +1,5 @@
 import express from "express";
 import dotenv from "dotenv";
-// import { GoogleGenAI } from "@google/genai";
 import admin from "firebase-admin";
 import db from "./db.js";
 import { FAQS } from "./bloodby_dataset.js";
@@ -13,16 +12,7 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: "1mb" }));
 
-// =====================================
-// GEMINI AI CONFIGURATION
-// =====================================
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY
-});
-
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-
 
 // =====================================
 // FIREBASE ADMIN / PUSH NOTIFICATIONS
