@@ -3,8 +3,6 @@ import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
 import admin from "firebase-admin";
 import db from "./db.js";
-import nodemailer from "nodemailer";
-import crypto from "node:crypto";
 
 dotenv.config();
 
@@ -21,46 +19,8 @@ const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY
 });
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-// =====================================
-// GMAIL OTP CONFIGURATION
-// =====================================
-
-const OTP_SECRET = process.env.OTP_SECRET;
-
-const mailTransporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST || "smtp.gmail.com",
-    port: Number(process.env.SMTP_PORT || 465),
-    secure: Number(process.env.SMTP_PORT || 465) === 465,
-    auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_APP_PASSWORD
-    }
-});
-
-// Hash OTP and reset tokens
-function hashRecoveryValue(value) {
-    if (!OTP_SECRET) {
-        throw new Error("OTP_SECRET is not configured");
-    }
-
-    return crypto
-        .createHmac("sha256", OTP_SECRET)
-        .update(String(value))
-        .digest("hex");
-}
-
-// Safely compare two hashes
-function safeHashCompare(first, second) {
-    if (!first || !second) return false;
-
-    const a = Buffer.from(first, "hex");
-    const b = Buffer.from(second, "hex");
-
-    return a.length === b.length &&
-        crypto.timingSafeEqual(a, b);
-}
 
 // =====================================
 // FIREBASE ADMIN / PUSH NOTIFICATIONS
@@ -135,6 +95,59 @@ async function sendPushNotification(mobile, title, body) {
   }
 }
 
+// Register or refresh the logged-in user's FCM token.
+app.post("/api/fcm-token", async (req, res) => {
+  const mobile = String(req.body.mobile || "").trim();
+  const fcmToken = String(req.body.fcm_token || "").trim();
+
+  if (!mobile || !fcmToken) {
+    return res.status(400).json({
+      success: false,
+      message: "Mobile number and FCM token are required"
+    });
+  }
+
+  let connection;
+
+  try {
+    connection = await db.getConnection();
+
+    const [users] = await connection.execute(
+      "SELECT mobile FROM signup WHERE mobile = ?",
+      [mobile]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "User account not found"
+      });
+    }
+
+    await connection.execute(
+      `INSERT INTO user_fcm_tokens (mobile, fcm_token)
+      VALUES (?, ?)
+      ON DUPLICATE KEY UPDATE
+      fcm_token = VALUES(fcm_token),
+      updated_at = CURRENT_TIMESTAMP`,
+      [mobile, fcmToken]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "FCM token registered successfully"
+    });
+  } catch (error) {
+    console.error("FCM token registration error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Could not register FCM token"
+    });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
 // =====================================
 // HOME API
 // =====================================
@@ -186,62 +199,6 @@ app.get("/api/db-test", async (req, res) => {
       message: "Database connection failed"
     });
 
-  } finally {
-    if (connection) connection.release();
-  }
-});
-
-// =====================================
-// FCM TOKEN REGISTRATION API
-// =====================================
-
-app.post("/api/fcm-token", async (req, res) => {
-  const mobile = String(req.body.mobile || "").trim();
-  const fcmToken = String(req.body.fcm_token || "").trim();
-
-  if (!mobile || !fcmToken) {
-    return res.status(400).json({
-      success: false,
-      message: "Mobile number and FCM token are required"
-    });
-  }
-
-  let connection;
-
-  try {
-    connection = await db.getConnection();
-
-    const [users] = await connection.execute(
-      "SELECT mobile FROM signup WHERE mobile = ?",
-      [mobile]
-    );
-
-    if (users.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "User account not found"
-      });
-    }
-
-    await connection.execute(
-      `INSERT INTO user_fcm_tokens (mobile, fcm_token)
-      VALUES (?, ?)
-      ON DUPLICATE KEY UPDATE
-      fcm_token = VALUES(fcm_token),
-      updated_at = CURRENT_TIMESTAMP`,
-      [mobile, fcmToken]
-    );
-
-    return res.status(200).json({
-      success: true,
-      message: "FCM token registered successfully"
-    });
-  } catch (error) {
-    console.error("FCM token registration error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Could not register FCM token"
-    });
   } finally {
     if (connection) connection.release();
   }
@@ -611,123 +568,19 @@ app.put("/api/profile/:mobile", async (req, res) => {
 });
 
 // =====================================
-// DONOR STATUS API (Boolean Support)
+// DONOR STATUS API
 // =====================================
 
 app.patch("/api/profile/donor-status", async (req, res) => {
-  const mobile = String(req.body.mobile || "").trim();
-  const isDonor = req.body.is_donor;
-
-  if (!mobile || (typeof isDonor !== "boolean" && Number(isDonor) !== 0 && Number(isDonor) !== 1)) {
-    return res.status(400).json({
-      success: false,
-      message: "Mobile number and valid donor status are required"
-    });
-  }
-
-  const numericDonorStatus = typeof isDonor === "boolean" ? (isDonor ? 1 : 0) : Number(isDonor);
-
-  let connection;
-
-  try {
-    connection = await db.getConnection();
-
-    const [result] = await connection.execute(
-      `UPDATE signup SET is_donor = ?, is_available = ? WHERE mobile = ?`,
-      [numericDonorStatus, numericDonorStatus, mobile]
-    );
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "User account not found"
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: numericDonorStatus === 1 ? "Donor availability enabled" : "Donor availability disabled",
-      is_donor: numericDonorStatus
-    });
-  } catch (error) {
-    console.error("Donor status error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Could not update donor status"
-    });
-  } finally {
-    if (connection) connection.release();
-  }
-});
-
-// =====================================
-// DONOR AVAILABILITY API
-// =====================================
-
-app.patch("/api/profile/availability", async (req, res) => {
-  const mobile = String(req.body.mobile || "").trim();
-  const isAvailable = req.body.is_available;
-
-  if (!mobile || typeof isAvailable !== "boolean") {
-    return res.status(400).json({
-      success: false,
-      message: "Mobile number and availability are required"
-    });
-  }
-
-  let connection;
-
-  try {
-    connection = await db.getConnection();
-
-    const [result] = await connection.execute(
-      "UPDATE signup SET is_available = ? WHERE mobile = ?",
-      [isAvailable ? 1 : 0, mobile]
-    );
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found"
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "Availability updated successfully"
-    });
-  } catch (error) {
-    console.error("Availability update error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Could not update availability"
-    });
-  } finally {
-    if (connection) connection.release();
-  }
-});
-
-// =====================================
-// UPDATE DONOR LOCATION API
-// =====================================
-
-app.post("/api/profile/location", async (req, res) => {
-  const mobile = String(req.body.mobile || "").trim();
-  const latitude = Number(req.body.latitude);
-  const longitude = Number(req.body.longitude);
+  const { mobile, is_donor } = req.body;
 
   if (
     !mobile ||
-    !Number.isFinite(latitude) ||
-    !Number.isFinite(longitude) ||
-    latitude < -90 || latitude > 90 ||
-    longitude < -180 || longitude > 180
+    (Number(is_donor) !== 0 && Number(is_donor) !== 1)
   ) {
     return res.status(400).json({
       success: false,
-      message: "Valid mobile number, latitude and longitude are required"
+      message: "Mobile and valid donor status are required"
     });
   }
 
@@ -738,29 +591,46 @@ app.post("/api/profile/location", async (req, res) => {
 
     const [result] = await connection.execute(
       `UPDATE signup
-      SET latitude = ?, longitude = ?
+      SET is_donor = ?,
+      is_available = ?
       WHERE mobile = ?`,
-      [latitude, longitude, mobile]
+      [
+        Number(is_donor),
+        Number(is_donor),
+        mobile
+      ]
     );
 
     if (result.affectedRows === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found"
-      });
+      const [users] = await connection.execute(
+        "SELECT mobile FROM signup WHERE mobile = ?",
+        [mobile]
+      );
+
+      if (users.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "User account not found"
+        });
+      }
     }
 
     return res.status(200).json({
       success: true,
-      message: "Location updated successfully"
+      message: Number(is_donor) === 1
+        ? "Donor availability enabled"
+        : "Donor availability disabled",
+      is_donor: Number(is_donor)
     });
+
   } catch (error) {
-    console.error("Location update error:", error);
+    console.error("Donor status API error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Could not update location"
+      message: "Could not update donor status"
     });
+
   } finally {
     if (connection) connection.release();
   }
@@ -771,17 +641,18 @@ app.post("/api/profile/location", async (req, res) => {
 // =====================================
 
 app.get("/api/donors", async (req, res) => {
-  const bloodGroup = String(req.query.blood_group || "").trim();
-  const currentMobile = String(req.query.mobile || "").trim();
-
   let connection;
 
   try {
+    const bloodGroup = String(
+      req.query.blood_group || ""
+    ).trim();
+
     connection = await db.getConnection();
 
     let sql = `
-      SELECT username, mobile, blood_group, state, district,
-      pincode, is_online, is_available, latitude, longitude
+      SELECT username, mobile, blood_group,
+      latitude, longitude, is_online
       FROM signup
       WHERE is_donor = 1
       AND latitude IS NOT NULL
@@ -795,27 +666,22 @@ app.get("/api/donors", async (req, res) => {
       params.push(bloodGroup.toUpperCase());
     }
 
-    if (currentMobile) {
-      sql += " AND mobile <> ?";
-      params.push(currentMobile);
-    }
-
-    sql += " ORDER BY is_online DESC, is_available DESC, username ASC";
-
     const [donors] = await connection.execute(sql, params);
 
     return res.status(200).json({
       success: true,
       message: "Donors loaded successfully",
-      donors
+      donors: donors
     });
+
   } catch (error) {
-    console.error("Get donors error:", error);
+    console.error("Get donors API error:", error);
 
     return res.status(500).json({
       success: false,
       message: "Could not load donors"
     });
+
   } finally {
     if (connection) connection.release();
   }
@@ -827,15 +693,12 @@ app.get("/api/donors", async (req, res) => {
 
 app.post("/api/donor-requests", async (req, res) => {
   const patientMobile = String(
-    req.body.patient_mobile || req.body.patientMobile || ""
+    req.body.patient_mobile || ""
   ).trim();
 
   const donorMobile = String(
-    req.body.donor_mobile || req.body.donorMobile || ""
+    req.body.donor_mobile || ""
   ).trim();
-
-  const patientName = String(req.body.patient_name || "").trim();
-  const patientBloodGroup = String(req.body.patient_blood_group || "").trim();
 
   if (!patientMobile || !donorMobile) {
     return res.status(400).json({
@@ -870,10 +733,6 @@ app.post("/api/donor-requests", async (req, res) => {
       });
     }
 
-    const patient = patients[0];
-    const finalPatientName = patientName || patient.username;
-    const finalPatientBlood = patientBloodGroup || patient.blood_group || "";
-
     const [donors] = await connection.execute(
       `SELECT mobile, is_donor, is_online
       FROM signup
@@ -891,32 +750,41 @@ app.post("/api/donor-requests", async (req, res) => {
       });
     }
 
+    if (Number(donors[0].is_online) !== 1) {
+      return res.status(400).json({
+        success: false,
+        message: "This donor is currently unavailable"
+      });
+    }
+
     const [existing] = await connection.execute(
       `SELECT request_id
       FROM donor_request
       WHERE patient_mobile = ?
       AND donor_mobile = ?
-      AND status IN ('PENDING', 'pending', 'accepted', 'ACCEPTED')`,
+      AND status = 'PENDING'`,
       [patientMobile, donorMobile]
     );
 
     if (existing.length > 0) {
       return res.status(409).json({
         success: false,
-        message: "A request already exists for this donor"
+        message: "You already have a pending request for this donor"
       });
     }
+
+    const patient = patients[0];
 
     const [insertResult] = await connection.execute(
       `INSERT INTO donor_request
       (patient_mobile, donor_mobile, patient_name,
-      patient_blood_group, status, created_at)
-      VALUES (?, ?, ?, ?, 'PENDING', NOW())`,
+      patient_blood_group, status)
+      VALUES (?, ?, ?, ?, 'PENDING')`,
       [
         patientMobile,
         donorMobile,
-        finalPatientName,
-        finalPatientBlood
+        patient.username,
+        patient.blood_group || ""
       ]
     );
 
@@ -924,7 +792,7 @@ app.post("/api/donor-requests", async (req, res) => {
     await sendPushNotification(
       donorMobile,
       "New blood donation request",
-      `${finalPatientName} has sent you a blood donation request.`
+      `${patient.username} has sent you a blood donation request.`
     );
 
     return res.status(201).json({
@@ -946,46 +814,157 @@ app.post("/api/donor-requests", async (req, res) => {
   }
 });
 
+
 // =====================================
 // GET REQUESTS RECEIVED BY A DONOR
 // =====================================
 
 app.get("/api/donor-requests/:donorMobile", async (req, res) => {
-  const donorMobile = String(req.params.donorMobile).trim();
+    const donorMobile = String(req.params.donorMobile || "").trim();
 
-  let connection;
+    if (!donorMobile) {
+        return res.status(400).json({
+            success: false,
+            message: "Donor mobile number is required"
+        });
+    }
 
-  try {
-    connection = await db.getConnection();
+    let connection;
 
-    const [requests] = await connection.execute(
-      `SELECT request_id, patient_mobile, donor_mobile,
-      patient_name, patient_blood_group,
-      status, created_at, meeting_latitude, meeting_longitude,
-      meeting_address
-      FROM donor_request
-      WHERE donor_mobile = ?
-      ORDER BY created_at DESC`,
-      [donorMobile]
-    );
+    try {
+        connection = await db.getConnection();
 
-    return res.status(200).json({
-      success: true,
-      requests: requests
-    });
+        const [requests] = await connection.execute(
+            `SELECT
+                request_id,
+                patient_mobile,
+                donor_mobile,
+                patient_name,
+                patient_blood_group,
+                status,
+                created_at,
+                meeting_latitude,
+                meeting_longitude,
+                meeting_address
+             FROM donor_request
+             WHERE donor_mobile = ?
+             ORDER BY created_at DESC`,
+            [donorMobile]
+        );
 
-  } catch (error) {
-    console.error("Get donor requests API error:", error);
+        return res.status(200).json({
+            success: true,
+            message: "Donor requests loaded successfully",
+            requests: requests
+        });
 
-    return res.status(500).json({
-      success: false,
-      message: "Could not load donor requests"
-    });
+    } catch (error) {
+        console.error("Get donor requests API error:", error);
 
-  } finally {
-    if (connection) connection.release();
-  }
+        return res.status(500).json({
+            success: false,
+            message: "Could not load donor requests"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
 });
+
+
+
+// =====================================
+// SAVE FIXED MEETING LOCATION
+// =====================================
+
+app.post("/api/donor-requests/:requestId/meeting-location",
+async (req, res) => {
+
+    const requestId = Number(req.params.requestId);
+    const donorMobile = String(req.body.donor_mobile || "").trim();
+
+    const latitude = Number(req.body.latitude);
+    const longitude = Number(req.body.longitude);
+    const address = String(req.body.address || "").trim();
+
+    if (
+        !Number.isInteger(requestId) ||
+        requestId <= 0 ||
+        !donorMobile ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180 ||
+        !address
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid meeting location details"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Verify that this donor owns an accepted request.
+        const [requests] = await connection.execute(
+            `SELECT request_id
+             FROM donor_request
+             WHERE request_id = ?
+               AND donor_mobile = ?
+               AND status = 'ACCEPTED'`,
+            [requestId, donorMobile]
+        );
+
+        if (requests.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Accepted donor request not found"
+            });
+        }
+
+        // Save or update the meeting location.
+        await connection.execute(
+            `UPDATE donor_request
+             SET meeting_latitude = ?,
+                 meeting_longitude = ?,
+                 meeting_address = ?
+             WHERE request_id = ?
+               AND donor_mobile = ?
+               AND status = 'ACCEPTED'`,
+            [
+                latitude,
+                longitude,
+                address,
+                requestId,
+                donorMobile
+            ]
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Meeting location saved successfully"
+        });
+
+    } catch (error) {
+        console.error("Save meeting location error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not save meeting location"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
 
 // =====================================
 // GET REQUESTS SENT BY A PATIENT
@@ -1009,24 +988,27 @@ app.get("/api/patient-requests/:patientMobile", async (req, res) => {
     connection = await db.getConnection();
 
     const [requests] = await connection.execute(
-      `SELECT
-      dr.request_id,
-      dr.patient_mobile,
-      dr.donor_mobile,
-      dr.patient_name,
-      dr.patient_blood_group,
-      dr.status,
-      dr.created_at,
-      s.username AS donor_name,
-      s.blood_group AS donor_blood_group,
-      s.is_online AS donor_is_online
-      FROM donor_request dr
-      LEFT JOIN signup s
-      ON s.mobile = dr.donor_mobile
-      WHERE dr.patient_mobile = ?
-      ORDER BY dr.created_at DESC`,
-      [patientMobile]
-    );
+    `SELECT
+        dr.request_id,
+        dr.patient_mobile,
+        dr.donor_mobile,
+        dr.patient_name,
+        dr.patient_blood_group,
+        dr.status,
+        dr.created_at,
+        dr.meeting_latitude,
+        dr.meeting_longitude,
+        dr.meeting_address,
+        s.username AS donor_name,
+        s.blood_group AS donor_blood_group,
+        s.is_online AS donor_is_online
+     FROM donor_request dr
+     LEFT JOIN signup s
+        ON s.mobile = dr.donor_mobile
+     WHERE dr.patient_mobile = ?
+     ORDER BY dr.created_at DESC`,
+    [patientMobile]
+);
 
     return res.status(200).json({
       success: true,
@@ -1055,8 +1037,14 @@ app.get("/api/patient-requests/:patientMobile", async (req, res) => {
 
 app.post("/api/donor-requests/:requestId/status", async (req, res) => {
   const requestId = Number(req.params.requestId);
-  const donorMobile = String(req.body.donor_mobile || "").trim();
-  const status = String(req.body.status || "").trim().toUpperCase();
+
+  const donorMobile = String(
+    req.body.donor_mobile || ""
+  ).trim();
+
+  const status = String(
+    req.body.status || ""
+  ).toUpperCase();
 
   if (!Number.isInteger(requestId) || requestId <= 0) {
     return res.status(400).json({
@@ -1065,10 +1053,13 @@ app.post("/api/donor-requests/:requestId/status", async (req, res) => {
     });
   }
 
-  if (!["ACCEPTED", "REJECTED"].includes(status)) {
+  if (
+    !donorMobile ||
+    !["ACCEPTED", "REJECTED"].includes(status)
+  ) {
     return res.status(400).json({
       success: false,
-      message: "Status must be accepted or rejected"
+      message: "Donor mobile and valid status are required"
     });
   }
 
@@ -1077,40 +1068,46 @@ app.post("/api/donor-requests/:requestId/status", async (req, res) => {
   try {
     connection = await db.getConnection();
 
-    const [requests] = await connection.execute(
-      `SELECT patient_mobile, donor_mobile, patient_name
+    const [requestRows] = await connection.execute(
+      `SELECT patient_mobile
       FROM donor_request
-      WHERE request_id = ?`,
-      [requestId]
+      WHERE request_id = ?
+      AND donor_mobile = ?
+      AND status = 'PENDING'`,
+      [requestId, donorMobile]
     );
 
-    if (requests.length === 0) {
+    if (requestRows.length === 0) {
       return res.status(404).json({
         success: false,
-        message: "Request not found"
+        message: "Pending request not found"
       });
     }
 
-    const request = requests[0];
+    const patientMobile = requestRows[0].patient_mobile;
 
     const [result] = await connection.execute(
       `UPDATE donor_request
       SET status = ?
-      WHERE request_id = ?`,
-      [status, requestId]
+      WHERE request_id = ?
+      AND donor_mobile = ?
+      AND status = 'PENDING'`,
+      [status, requestId, donorMobile]
     );
 
     if (result.affectedRows === 0) {
       return res.status(404).json({
         success: false,
-        message: "Could not update request status"
+        message: "Pending request not found"
       });
     }
 
     // Notify the patient about the donor's decision.
     await sendPushNotification(
-      request.patient_mobile,
-      status === "ACCEPTED" ? "Donation Request Accepted" : "Donation Request Rejected",
+      patientMobile,
+      status === "ACCEPTED"
+        ? "Donation request accepted"
+        : "Donation request rejected",
       status === "ACCEPTED"
         ? "The donor has accepted your blood donation request."
         : "The donor has rejected your blood donation request."
@@ -1118,15 +1115,17 @@ app.post("/api/donor-requests/:requestId/status", async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: `Request ${status.toLowerCase()} successfully`
+      message: status === "ACCEPTED"
+        ? "Donor request accepted"
+        : "Donor request rejected"
     });
 
   } catch (error) {
-    console.error("Update request status error:", error);
+    console.error("Update donor request API error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Could not update request status"
+      message: "Could not update donor request"
     });
 
   } finally {
@@ -1161,7 +1160,7 @@ app.post("/chat", async (req, res) => {
         console.log(`Gemini attempt ${attempt}/3`);
 
         response = await ai.models.generateContent({
-          model: "gemini-2.5-flash",
+          model: "gemini-3.8-flash",
           contents: message.trim(),
           config: {
             systemInstruction:
@@ -1183,7 +1182,10 @@ app.post("/chat", async (req, res) => {
         lastError = error;
 
         const status = Number(error.status);
-        const isTemporaryError = [429, 500, 502, 503, 504].includes(status);
+
+        const isTemporaryError = [
+          429, 500, 502, 503, 504
+        ].includes(status);
 
         console.error(
           `Gemini attempt ${attempt} failed. Status: ${status}`,
@@ -1195,16 +1197,21 @@ app.post("/chat", async (req, res) => {
         }
 
         const delay = 1000 * Math.pow(2, attempt - 1);
+
         console.log(`Retrying Gemini in ${delay} ms`);
+
         await sleep(delay);
       }
     }
 
     if (!response) {
-      throw lastError || new Error("No response received from Gemini");
+      throw lastError || new Error(
+        "No response received from Gemini"
+      );
     }
 
-    const reply = response.text || "Sorry, I could not generate a response.";
+    const reply = response.text ||
+      "Sorry, I could not generate a response.";
 
     return res.status(200).json({
       success: true,
@@ -1240,425 +1247,64 @@ app.post("/chat", async (req, res) => {
 });
 
 // =====================================
-// GMAIL OTP PASSWORD RECOVERY
+// LOGOUT API
 // =====================================
 
-// =====================================
-// 1. REQUEST GMAIL OTP
-// =====================================
+app.post("/api/logout", async (req, res) => {
+  const mobile = String(req.body?.mobile || "").trim();
 
-app.post("/api/forgot-password/request-otp", async (req, res) => {
-    const gmail = String(req.body.gmail || "").trim().toLowerCase();
+  if (!mobile) {
+    return res.status(400).json({
+      success: false,
+      message: "Mobile number is required"
+    });
+  }
 
-    if (!gmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmail)) {
-        return res.status(400).json({
-            success: false,
-            message: "Enter a valid Gmail address"
-        });
+  let connection;
+
+  try {
+    connection = await db.getConnection();
+
+    const [users] = await connection.execute(
+      "SELECT mobile FROM signup WHERE mobile = ?",
+      [mobile]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "User account not found"
+      });
     }
 
-    if (!OTP_SECRET || !process.env.SMTP_USER ||
-        !process.env.SMTP_APP_PASSWORD) {
-        console.error("OTP environment configuration is incomplete.");
+    await connection.execute(
+      "UPDATE signup SET is_online = 0 WHERE mobile = ?",
+      [mobile]
+    );
 
-        return res.status(500).json({
-            success: false,
-            message: "Email service is not configured"
-        });
+    return res.status(200).json({
+      success: true,
+      message: "Logged out successfully"
+    });
+
+  } catch (error) {
+    console.error("Logout API error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not update online status"
+    });
+
+  } finally {
+    if (connection) {
+      connection.release();
     }
-
-    let connection;
-
-    try {
-        connection = await db.getConnection();
-
-        // Check whether this Gmail is registered
-        const [users] = await connection.execute(
-            `SELECT gmail FROM signup WHERE LOWER(gmail) = ?`,
-            [gmail]
-        );
-
-        // Generic response to avoid revealing registered accounts
-        if (users.length === 0) {
-            return res.status(200).json({
-                success: true,
-                message: "If this email is registered, an OTP will be sent."
-            });
-        }
-
-        // Check resend cooldown
-        const [existing] = await connection.execute(
-            `SELECT last_sent_at
-             FROM password_reset_otp
-             WHERE gmail = ?`,
-            [gmail]
-        );
-
-        if (existing.length > 0 && existing[0].last_sent_at) {
-            const elapsed =
-                Date.now() - new Date(existing[0].last_sent_at).getTime();
-
-            if (elapsed < 60000) {
-                const remaining = Math.ceil((60000 - elapsed) / 1000);
-
-                return res.status(429).json({
-                    success: false,
-                    message: `Please wait ${remaining} seconds before requesting another OTP.`
-                });
-            }
-        }
-
-        // Generate a cryptographically secure six-digit OTP
-        const otp = crypto.randomInt(100000, 1000000).toString();
-        const otpHash = hashRecoveryValue(otp);
-
-        // OTP valid for five minutes
-        const expiry = new Date(Date.now() + 5 * 60 * 1000);
-
-        await connection.execute(
-            `INSERT INTO password_reset_otp
-             (gmail, otp_hash, otp_expires_at, last_sent_at,
-              attempts, reset_token_hash, reset_expires_at)
-             VALUES (?, ?, ?, NOW(), 0, NULL, NULL)
-             ON DUPLICATE KEY UPDATE
-             otp_hash = VALUES(otp_hash),
-             otp_expires_at = VALUES(otp_expires_at),
-             last_sent_at = NOW(),
-             attempts = 0,
-             reset_token_hash = NULL,
-             reset_expires_at = NULL`,
-            [gmail, otpHash, expiry]
-        );
-
-        // Send OTP to the registered Gmail address
-        try {
-            await mailTransporter.sendMail({
-                from: `"BloodBy" <${process.env.SMTP_USER}>`,
-                to: gmail,
-                subject: "BloodBy - Password Reset OTP",
-                text:
-                    `Your BloodBy password reset OTP is ${otp}.\n\n` +
-                    `This OTP is valid for 5 minutes.\n` +
-                    `Do not share this OTP with anyone.`,
-                html: `
-                    <div style="font-family:Arial,sans-serif;padding:20px">
-                        <h2>BloodBy Password Recovery</h2>
-                        <p>Your password reset OTP is:</p>
-                        <h1 style="letter-spacing:6px">${otp}</h1>
-                        <p>This OTP is valid for <b>5 minutes</b>.</p>
-                        <p>Do not share this OTP with anyone.</p>
-                        <p>Thank you,<br>BloodBy Team</p>
-                    </div>
-                `
-            });
-        } catch (mailError) {
-            console.error("OTP email sending failed:", mailError.message);
-
-            await connection.execute(
-                `UPDATE password_reset_otp
-                 SET otp_hash = NULL,
-                     otp_expires_at = NULL,
-                     last_sent_at = NULL
-                 WHERE gmail = ?`,
-                [gmail]
-            );
-
-            return res.status(500).json({
-                success: false,
-                message: "Could not send OTP email. Please try again."
-            });
-        }
-
-        return res.status(200).json({
-            success: true,
-            message: "OTP sent successfully to your registered Gmail."
-        });
-
-    } catch (error) {
-        console.error("Request OTP API error:", error);
-
-        return res.status(500).json({
-            success: false,
-            message: "Could not process OTP request"
-        });
-
-    } finally {
-        if (connection) connection.release();
-    }
+  }
 });
-
-
-// =====================================
-// 2. VERIFY GMAIL OTP
-// =====================================
-
-app.post("/api/forgot-password/verify-otp", async (req, res) => {
-    const gmail = String(req.body.gmail || "").trim().toLowerCase();
-    const otp = String(req.body.otp || "").trim();
-
-    if (!gmail || !/^\d{6}$/.test(otp)) {
-        return res.status(400).json({
-            success: false,
-            message: "Valid Gmail and six-digit OTP are required"
-        });
-    }
-
-    let connection;
-
-    try {
-        connection = await db.getConnection();
-        await connection.beginTransaction();
-
-        const [rows] = await connection.execute(
-            `SELECT otp_hash, otp_expires_at, attempts
-             FROM password_reset_otp
-             WHERE gmail = ?
-             FOR UPDATE`,
-            [gmail]
-        );
-
-        if (rows.length === 0 || !rows[0].otp_hash) {
-            await connection.rollback();
-
-            return res.status(400).json({
-                success: false,
-                message: "OTP not found. Please request a new OTP."
-            });
-        }
-
-        const record = rows[0];
-
-        if (new Date(record.otp_expires_at).getTime() < Date.now()) {
-            await connection.execute(
-                `UPDATE password_reset_otp
-                 SET otp_hash = NULL,
-                     otp_expires_at = NULL
-                 WHERE gmail = ?`,
-                [gmail]
-            );
-
-            await connection.commit();
-
-            return res.status(400).json({
-                success: false,
-                message: "OTP expired. Please request a new OTP."
-            });
-        }
-
-        if (Number(record.attempts) >= 5) {
-            await connection.execute(
-                `UPDATE password_reset_otp
-                 SET otp_hash = NULL,
-                     otp_expires_at = NULL
-                 WHERE gmail = ?`,
-                [gmail]
-            );
-
-            await connection.commit();
-
-            return res.status(429).json({
-                success: false,
-                message: "Too many incorrect attempts. Request a new OTP."
-            });
-        }
-
-        const enteredHash = hashRecoveryValue(otp);
-
-        if (!safeHashCompare(record.otp_hash, enteredHash)) {
-            await connection.execute(
-                `UPDATE password_reset_otp
-                 SET attempts = attempts + 1
-                 WHERE gmail = ?`,
-                [gmail]
-            );
-
-            await connection.commit();
-
-            return res.status(400).json({
-                success: false,
-                message: "Incorrect OTP. Please try again."
-            });
-        }
-
-        // Generate a secure password-reset token
-        const resetToken = crypto.randomBytes(32).toString("hex");
-        const resetTokenHash = hashRecoveryValue(resetToken);
-
-        // Reset token valid for ten minutes
-        const resetExpiry = new Date(Date.now() + 10 * 60 * 1000);
-
-        await connection.execute(
-            `UPDATE password_reset_otp
-             SET otp_hash = NULL,
-                 otp_expires_at = NULL,
-                 reset_token_hash = ?,
-                 reset_expires_at = ?
-             WHERE gmail = ?`,
-            [resetTokenHash, resetExpiry, gmail]
-        );
-
-        await connection.commit();
-
-        return res.status(200).json({
-            success: true,
-            message: "OTP verified successfully",
-            reset_token: resetToken
-        });
-
-    } catch (error) {
-        if (connection) await connection.rollback();
-
-        console.error("Verify OTP API error:", error);
-
-        return res.status(500).json({
-            success: false,
-            message: "OTP verification failed"
-        });
-
-    } finally {
-        if (connection) connection.release();
-    }
-});
-
-
-// =====================================
-// 3. RESET PASSWORD
-// =====================================
-
-app.post("/api/forgot-password/reset", async (req, res) => {
-    const gmail = String(req.body.gmail || "").trim().toLowerCase();
-    const resetToken = String(req.body.reset_token || "").trim();
-    const password = String(req.body.password || "");
-    const confirmPassword = String(req.body.confirm_password || "");
-
-    if (!gmail || !resetToken || !password || !confirmPassword) {
-        return res.status(400).json({
-            success: false,
-            message: "All fields are required"
-        });
-    }
-
-    if (password.length < 6) {
-        return res.status(400).json({
-            success: false,
-            message: "Password must contain at least 6 characters"
-        });
-    }
-
-    if (password !== confirmPassword) {
-        return res.status(400).json({
-            success: false,
-            message: "Passwords do not match"
-        });
-    }
-
-    let connection;
-
-    try {
-        connection = await db.getConnection();
-        await connection.beginTransaction();
-
-        const [rows] = await connection.execute(
-            `SELECT reset_token_hash, reset_expires_at
-             FROM password_reset_otp
-             WHERE gmail = ?
-             FOR UPDATE`,
-            [gmail]
-        );
-
-        if (rows.length === 0 || !rows[0].reset_token_hash) {
-            await connection.rollback();
-
-            return res.status(400).json({
-                success: false,
-                message: "Invalid or expired reset session. Verify your OTP again."
-            });
-        }
-
-        const record = rows[0];
-
-        if (new Date(record.reset_expires_at).getTime() < Date.now()) {
-            await connection.execute(
-                `DELETE FROM password_reset_otp WHERE gmail = ?`,
-                [gmail]
-            );
-
-            await connection.commit();
-
-            return res.status(400).json({
-                success: false,
-                message: "Reset session expired. Please request a new OTP."
-            });
-        }
-
-        const enteredTokenHash = hashRecoveryValue(resetToken);
-
-        if (!safeHashCompare(
-            record.reset_token_hash,
-            enteredTokenHash
-        )) {
-            await connection.rollback();
-
-            return res.status(400).json({
-                success: false,
-                message: "Invalid password reset token"
-            });
-        }
-
-        const [users] = await connection.execute(
-            `SELECT mobile FROM signup WHERE LOWER(gmail) = ?`,
-            [gmail]
-        );
-
-        if (users.length === 0) {
-            await connection.rollback();
-
-            return res.status(404).json({
-                success: false,
-                message: "User account not found"
-            });
-        }
-
-        // Keep compatibility with your existing login API.
-        // Your current login compares the stored password directly.
-        await connection.execute(
-            `UPDATE signup
-             SET password = ?, confirm_password = ?
-             WHERE LOWER(gmail) = ?`,
-            [password, confirmPassword, gmail]
-        );
-
-        // Make reset token unusable after successful password change
-        await connection.execute(
-            `DELETE FROM password_reset_otp WHERE gmail = ?`,
-            [gmail]
-        );
-
-        await connection.commit();
-
-        return res.status(200).json({
-            success: true,
-            message: "Password reset successfully. Please log in."
-        });
-
-    } catch (error) {
-        if (connection) await connection.rollback();
-
-        console.error("Reset password API error:", error);
-
-        return res.status(500).json({
-            success: false,
-            message: "Could not reset password"
-        });
-
-    } finally {
-        if (connection) connection.release();
-    }
-});
-
 
 // =====================================
 // UNKNOWN API ROUTE HANDLER
+// KEEP THIS AT THE END OF ALL API ROUTES
 // =====================================
 
 app.use((req, res) => {
@@ -1675,20 +1321,25 @@ app.use((req, res) => {
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------");
+
   console.log("BloodBy Backend Started");
   console.log("--------------------------------");
+
   console.log(`Server running on port ${PORT}`);
   console.log("Database: Aiven MySQL");
   console.log("Chatbot: Gemini AI");
-  console.log("Login API: POST /api/login");
+  console.log("Login API: /api/login");
   console.log("Registration API: POST /api/register");
-  console.log("Profile API: GET/PUT /api/profile/:mobile");
+  console.log("Profile API: /api/profile/:mobile");
+  console.log("Update Profile API: PUT /api/profile/:mobile");
   console.log("Donor Status API: PATCH /api/profile/donor-status");
   console.log("Donors API: GET /api/donors");
-  console.log("Donor Requests API: POST /api/donor-requests");
+  console.log("Donor Requests API: /api/donor-requests");
   console.log("Patient Requests API: GET /api/patient-requests/:patientMobile");
   console.log("FCM Token API: POST /api/fcm-token");
+  console.log("Logout API: POST /api/logout");
   console.log("Push Notifications:", firebaseReady ? "Enabled" : "Disabled");
-  console.log("Chat API: POST /chat");
+  console.log("Chat API: /chat");
+
   console.log("--------------------------------");
 });
