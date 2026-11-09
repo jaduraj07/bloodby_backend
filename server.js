@@ -4,6 +4,7 @@ import { GoogleGenAI } from "@google/genai";
 import admin from "firebase-admin";
 import db from "./db.js";
 import { FAQS } from "./bloodby_dataset.js";
+import bcrypt from "bcryptjs";
 
 dotenv.config();
 
@@ -1308,6 +1309,75 @@ app.post("/api/logout", async (req, res) => {
     }
   }
 });
+
+// ADMIN LOGIN API
+app.post("/api/admin/login", async (req, res) => {
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
+
+    if (!email || !password) {
+        return res.status(400).json({
+            success: false,
+            message: "Email and password are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [admins] = await connection.execute(
+            `SELECT admin_id, username, email, password_hash
+             FROM admin
+             WHERE email = ?`,
+            [email]
+        );
+
+        if (admins.length === 0) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid email or password"
+            });
+        }
+
+        const adminUser = admins[0];
+
+        const validPassword = await bcrypt.compare(
+            password,
+            adminUser.password_hash
+        );
+
+        if (!validPassword) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid email or password"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Admin login successful",
+            admin: {
+                admin_id: adminUser.admin_id,
+                username: adminUser.username,
+                email: adminUser.email
+            }
+        });
+
+    } catch (error) {
+        console.error("Admin login error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Admin login failed"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
 
 // =====================================
 // UNKNOWN API ROUTE HANDLER
