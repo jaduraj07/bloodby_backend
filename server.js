@@ -160,12 +160,13 @@ app.get("/", (req, res) => {
     message: "BloodBy Backend is running!",
     services: {
       database: "Aiven MySQL",
-      chatbot: "Gemini AI",
+      chatbot: "Dataset / Local FAQ Engine",
       login: "Available",
       registration: "Available",
       profile: "Available",
       donors: "Available",
       donorRequests: "Available",
+      adminLogin: "Available",
       pushNotifications: firebaseReady ? "Available" : "Not configured"
     }
   });
@@ -1136,9 +1137,8 @@ app.post("/api/donor-requests/:requestId/status", async (req, res) => {
 });
 
 // =====================================
-// GEMINI AI CHATBOT API
+// CHATBOT API (DATASET DRIVEN)
 // =====================================
-
 
 app.post("/chat", async (req, res) => {
   try {
@@ -1157,7 +1157,6 @@ app.post("/chat", async (req, res) => {
       .replace(/\s+/g, " ")
       .trim();
 
-    // Simple greeting responses
     const greetings = ["hi", "hello", "hey", "good morning", "good evening"];
 
     if (greetings.includes(normalizedMessage)) {
@@ -1172,21 +1171,17 @@ app.post("/chat", async (req, res) => {
       });
     }
 
-    // Find the best matching dataset entry
     let bestMatch = null;
     let highestScore = 0;
 
     for (const faq of FAQS) {
       let score = 0;
-
-      // Exact question match
       const normalizedQuestion = faq.question.toLowerCase();
 
       if (normalizedMessage === normalizedQuestion) {
         score += 10;
       }
 
-      // Match keywords and phrases
       for (const keyword of faq.keywords) {
         const normalizedKeyword = keyword.toLowerCase();
 
@@ -1197,7 +1192,6 @@ app.post("/chat", async (req, res) => {
         }
       }
 
-      // Match important words from the question
       const questionWords = normalizedQuestion.split(/\s+/);
       const messageWords = normalizedMessage.split(/\s+/);
 
@@ -1213,13 +1207,8 @@ app.post("/chat", async (req, res) => {
       }
     }
 
-    // Only return an answer when the match is reasonably strong
     if (bestMatch && highestScore >= 3) {
       const reply = bestMatch.answer;
-
-      console.log(
-        `Dataset match: ${bestMatch.category} - ${bestMatch.question}`
-      );
 
       return res.status(200).json({
         success: true,
@@ -1230,7 +1219,6 @@ app.post("/chat", async (req, res) => {
       });
     }
 
-    // No suitable answer found
     const reply =
       "Sorry, I don't have an answer for that question yet. Please try asking about blood groups, donor eligibility, the donation process, preparation, aftercare or BloodBy app features.";
 
@@ -1251,8 +1239,6 @@ app.post("/chat", async (req, res) => {
     });
   }
 });
-
-
 
 // =====================================
 // LOGOUT API
@@ -1310,7 +1296,10 @@ app.post("/api/logout", async (req, res) => {
   }
 });
 
+// =====================================
 // ADMIN LOGIN API
+// =====================================
+
 app.post("/api/admin/login", async (req, res) => {
     const email = String(req.body.email || "").trim().toLowerCase();
     const password = String(req.body.password || "");
@@ -1398,25 +1387,22 @@ app.use((req, res) => {
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------");
-
   console.log("BloodBy Backend Started");
   console.log("--------------------------------");
-
   console.log(`Server running on port ${PORT}`);
   console.log("Database: Aiven MySQL");
-  console.log("Chatbot: Gemini AI");
-  console.log("Login API: /api/login");
+  console.log("Chatbot: Dataset FAQ Engine");
+  console.log("Login API: POST /api/login");
   console.log("Registration API: POST /api/register");
-  console.log("Profile API: /api/profile/:mobile");
-  console.log("Update Profile API: PUT /api/profile/:mobile");
+  console.log("Profile API: GET/PUT /api/profile/:mobile");
   console.log("Donor Status API: PATCH /api/profile/donor-status");
   console.log("Donors API: GET /api/donors");
   console.log("Donor Requests API: /api/donor-requests");
   console.log("Patient Requests API: GET /api/patient-requests/:patientMobile");
+  console.log("Admin Login API: POST /api/admin/login");
   console.log("FCM Token API: POST /api/fcm-token");
   console.log("Logout API: POST /api/logout");
   console.log("Push Notifications:", firebaseReady ? "Enabled" : "Disabled");
-  console.log("Chat API: /chat");
-
+  console.log("Chat API: POST /chat");
   console.log("--------------------------------");
 });
