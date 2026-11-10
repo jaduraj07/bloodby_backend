@@ -1409,9 +1409,67 @@ app.use((req, res) => {
   });
 });
 
+
+// =====================================
+// ADMIN DASHBOARD STATISTICS
+// =====================================
+
+app.get("/api/admin/dashboard-stats", async (req, res) => {
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Total registered users
+        const [totalUsersResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM signup"
+        );
+
+        // Total donors
+        const [donorsResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM signup WHERE is_donor = 1"
+        );
+
+        // Total blood requests
+        const [requestsResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM blood_request"
+        );
+
+        // Currently online users
+        const [onlineUsersResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM signup WHERE is_online = 1"
+        );
+
+        res.status(200).json({
+            success: true,
+            totalUsers: totalUsersResult[0].total,
+            totalDonors: donorsResult[0].total,
+            totalRequests: requestsResult[0].total,
+            onlineUsers: onlineUsersResult[0].total
+        });
+
+    } catch (error) {
+        console.error("Dashboard statistics error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to load dashboard statistics"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
+
+
 // =====================================
 // SERVER START
 // =====================================
+
+
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------");
