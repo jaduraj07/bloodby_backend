@@ -1350,6 +1350,51 @@ app.post("/api/admin/login", async (req, res) => {
 });
 
 
+// =====================================
+// ADMIN - GET ALL REGISTERED USERS
+// =====================================
+
+app.get("/api/admin/users", async (req, res) => {
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [users] = await connection.execute(
+            `SELECT
+                username,
+                mobile,
+                gmail,
+                blood_group,
+                state,
+                district,
+                pincode,
+                is_online
+             FROM signup
+             ORDER BY username ASC`
+        );
+
+        return res.status(200).json({
+            success: true,
+            total: users.length,
+            users: users
+        });
+
+    } catch (error) {
+        console.error("Get admin users error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to load users"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
 
 // =====================================
 // UNKNOWN API ROUTE HANDLER
