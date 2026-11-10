@@ -28,7 +28,7 @@ if (
   try {
     if (admin.apps.length === 0) {
       admin.initializeApp({
-        credential: admin.credential.cert({
+        credential: admin.credential.cert({ 
           projectId: process.env.FIREBASE_PROJECT_ID,
           clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
           privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n")
@@ -56,7 +56,7 @@ async function sendPushNotification(mobile, title, body) {
   try {
     connection = await db.getConnection();
 
-    const [rows] = await connection.execute(
+    const [rows] = await connection.execute( 
       "SELECT fcm_token FROM user_fcm_tokens WHERE mobile = ?",
       [String(mobile).trim()]
     );
@@ -87,7 +87,7 @@ async function sendPushNotification(mobile, title, body) {
   }
 }
 
-// Register or refresh the logged-in user's FCM token.
+// Register or refresh the logged-in user's FCM token. 
 app.post("/api/fcm-token", async (req, res) => {
   const mobile = String(req.body.mobile || "").trim();
   const fcmToken = String(req.body.fcm_token || "").trim();
@@ -95,7 +95,7 @@ app.post("/api/fcm-token", async (req, res) => {
   if (!mobile || !fcmToken) {
     return res.status(400).json({
       success: false,
-      message: "Mobile number and FCM token are required"
+      message: "Mobile number and FCM token are required"    
     });
   }
 
@@ -467,7 +467,7 @@ app.put("/api/profile/:mobile", async (req, res) => {
 
   if (
     !username || !mobile || !dob ||
-    !blood_group || !state || !district || !pincode
+    !blood_group || !state || !district || !pincode 
   ) {
     return res.status(400).json({
       success: false,
@@ -1290,16 +1290,10 @@ app.post("/api/logout", async (req, res) => {
 // ADMIN LOGIN API
 // =====================================
 
+
 app.post("/api/admin/login", async (req, res) => {
     const email = String(req.body.email || "").trim().toLowerCase();
     const password = String(req.body.password || "");
-
-    if (!email || !password) {
-        return res.status(400).json({
-            success: false,
-            message: "Email and password are required"
-        });
-    }
 
     let connection;
 
@@ -1307,9 +1301,9 @@ app.post("/api/admin/login", async (req, res) => {
         connection = await db.getConnection();
 
         const [admins] = await connection.execute(
-            `SELECT admin_id, username, email, password_hash
+            `SELECT admin_id, username, email, password
              FROM admin
-             WHERE email = ?`,
+             WHERE LOWER(TRIM(email)) = ?`,
             [email]
         );
 
@@ -1320,14 +1314,10 @@ app.post("/api/admin/login", async (req, res) => {
             });
         }
 
-        const adminUser = admins[0];
+        const admin = admins[0];
 
-        const validPassword = await bcrypt.compare(
-            password,
-            adminUser.password_hash
-        );
-
-        if (!validPassword) {
+        // Simple password comparison
+        if (password !== admin.password) {
             return res.status(401).json({
                 success: false,
                 message: "Invalid email or password"
@@ -1338,9 +1328,9 @@ app.post("/api/admin/login", async (req, res) => {
             success: true,
             message: "Admin login successful",
             admin: {
-                admin_id: adminUser.admin_id,
-                username: adminUser.username,
-                email: adminUser.email
+                admin_id: admin.admin_id,
+                username: admin.username,
+                email: admin.email
             }
         });
 
@@ -1349,13 +1339,16 @@ app.post("/api/admin/login", async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: "Admin login failed"
+            message: "Server error"
         });
 
     } finally {
-        if (connection) connection.release();
+        if (connection) {
+            connection.release();
+        }
     }
 });
+
 
 
 // =====================================
