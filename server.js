@@ -1397,20 +1397,6 @@ app.get("/api/admin/users", async (req, res) => {
 
 
 // =====================================
-// UNKNOWN API ROUTE HANDLER
-// KEEP THIS AT THE END OF ALL API ROUTES
-// =====================================
-
-app.use((req, res) => {
-  return res.status(404).json({
-    success: false,
-    message: "API route not found",
-    path: req.originalUrl
-  });
-});
-
-
-// =====================================
 // ADMIN DASHBOARD STATISTICS
 // =====================================
 
@@ -1432,7 +1418,7 @@ app.get("/api/admin/dashboard-stats", async (req, res) => {
 
         // Total blood requests
         const [requestsResult] = await connection.execute(
-            "SELECT COUNT(*) AS total FROM blood_request"
+            "SELECT COUNT(*) AS total FROM donor_request"
         );
 
         // Currently online users
@@ -1463,6 +1449,19 @@ app.get("/api/admin/dashboard-stats", async (req, res) => {
     }
 });
 
+
+// =====================================
+// UNKNOWN API ROUTE HANDLER
+// KEEP THIS AT THE END OF ALL API ROUTES
+// =====================================
+
+app.use((req, res) => {
+  return res.status(404).json({
+    success: false,
+    message: "API route not found",
+    path: req.originalUrl
+  });
+});
 
 
 // =====================================
