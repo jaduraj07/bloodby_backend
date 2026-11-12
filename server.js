@@ -45,46 +45,63 @@ if (
   console.warn("Firebase Admin not initialized: Firebase environment variables are missing.");
 }
 
+
 async function sendPushNotification(mobile, title, body) {
-  if (!firebaseReady) {
-    console.warn("Push notification skipped: Firebase Admin is not initialized.");
-    return;
-  }
-
-  let connection;
-
-  try {
-    connection = await db.getConnection();
-
-    const [rows] = await connection.execute( 
-      "SELECT fcm_token FROM user_fcm_tokens WHERE mobile = ?",
-      [String(mobile).trim()]
-    );
-
-    if (rows.length === 0 || !rows[0].fcm_token) {
-      console.log("No FCM token found for mobile:", mobile);
-      return;
+    if (!firebaseReady) {
+        console.error("FCM ERROR: Firebase Admin is not initialized.");
+        return false;
     }
 
-    await admin.messaging().send({
-      token: rows[0].fcm_token,
-      notification: { title, body },
-      android: {
-        priority: "high",
-        notification: { channelId: "bloodby_notifications" }
-      },
-      data: {
-        title: String(title),
-        body: String(body)
-      }
-    });
+    let connection;
 
-    console.log("Push notification sent to:", mobile);
-  } catch (error) {
-    console.error("Push notification failed:", error.message);
-  } finally {
-    if (connection) connection.release();
-  }
+    try {
+        connection = await db.getConnection();
+
+        const [rows] = await connection.execute(
+            "SELECT fcm_token FROM user_fcm_tokens WHERE mobile = ?",
+            [String(mobile).trim()]
+        );
+
+        if (rows.length === 0 || !rows[0].fcm_token) {
+            console.error("FCM ERROR: No token found for recipient:", mobile);
+            return false;
+        }
+
+        const token = rows[0].fcm_token;
+
+        console.log("FCM: Sending notification to recipient:", mobile);
+
+        const message = {
+            token: token,
+            notification: {
+                title: String(title),
+                body: String(body)
+            },
+            android: {
+                priority: "high",
+                notification: {
+                    channelId: "bloodby_notifications",
+                    sound: "default"
+                }
+            },
+            data: {
+                title: String(title),
+                body: String(body)
+            }
+        };
+
+        const response = await admin.messaging().send(message);
+
+        console.log("FCM SUCCESS: Message ID:", response);
+        return true;
+
+    } catch (error) {
+        console.error("FCM SEND ERROR:", error.code, error.message);
+        return false;
+
+    } finally {
+        if (connection) connection.release();
+    }
 }
 
 // Register or refresh the logged-in user's FCM token. 
