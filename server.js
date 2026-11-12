@@ -19,7 +19,6 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 // FIREBASE ADMIN / PUSH NOTIFICATIONS
 // =====================================
 
-
 let firebaseReady = false;
 
 if (
@@ -28,12 +27,22 @@ if (
     process.env.FIREBASE_PRIVATE_KEY
 ) {
     try {
+        const privateKey = process.env.FIREBASE_PRIVATE_KEY
+            .replace(/^"|"$/g, "")
+            .replace(/\\n/g, "\n")
+            .trim();
+
+        console.log("Firebase project ID present:", !!process.env.FIREBASE_PROJECT_ID);
+        console.log("Firebase client email present:", !!process.env.FIREBASE_CLIENT_EMAIL);
+        console.log("Private key starts correctly:", privateKey.startsWith("-----BEGIN PRIVATE KEY-----"));
+        console.log("Private key ends correctly:", privateKey.endsWith("-----END PRIVATE KEY-----"));
+
         if (getApps().length === 0) {
             initializeApp({
                 credential: cert({
-                    projectId: process.env.FIREBASE_PROJECT_ID,
-                    clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-                    privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n")
+                    projectId: process.env.FIREBASE_PROJECT_ID.trim(),
+                    clientEmail: process.env.FIREBASE_CLIENT_EMAIL.trim(),
+                    privateKey: privateKey
                 })
             });
         }
@@ -47,8 +56,6 @@ if (
 } else {
     console.error("Firebase Admin initialization failed: Missing environment variables.");
 }
-
-
 
 async function sendPushNotification(mobile, title, body) {
     if (!firebaseReady) {
@@ -94,9 +101,7 @@ async function sendPushNotification(mobile, title, body) {
             }
         };
 
-        
-        
-const response = await getMessaging().send(message);
+        const response = await getMessaging().send(message);
         console.log("FCM SUCCESS: Message ID:", response);
         return true;
 
@@ -829,7 +834,6 @@ app.post("/api/donor-requests", async (req, res) => {
   }
 });
 
-
 // =====================================
 // GET REQUESTS RECEIVED BY A DONOR
 // =====================================
@@ -887,8 +891,6 @@ app.get("/api/donor-requests/:donorMobile", async (req, res) => {
         }
     }
 });
-
-
 
 // =====================================
 // SAVE FIXED MEETING LOCATION
@@ -979,7 +981,6 @@ async (req, res) => {
         if (connection) connection.release();
     }
 });
-
 
 // =====================================
 // GET REQUESTS SENT BY A PATIENT
@@ -1312,7 +1313,6 @@ app.post("/api/logout", async (req, res) => {
 // ADMIN LOGIN API
 // =====================================
 
-
 app.post("/api/admin/login", async (req, res) => {
     const email = String(req.body.email || "").trim().toLowerCase();
     const password = String(req.body.password || "");
@@ -1338,7 +1338,6 @@ app.post("/api/admin/login", async (req, res) => {
 
         const admin = admins[0];
 
-        // Simple password comparison
         if (password !== admin.password) {
             return res.status(401).json({
                 success: false,
@@ -1370,7 +1369,6 @@ app.post("/api/admin/login", async (req, res) => {
         }
     }
 });
-
 
 // =====================================
 // ADMIN - GET ALL REGISTERED USERS
@@ -1417,7 +1415,6 @@ app.get("/api/admin/users", async (req, res) => {
     }
 });
 
-
 // =====================================
 // ADMIN DASHBOARD STATISTICS
 // =====================================
@@ -1428,22 +1425,18 @@ app.get("/api/admin/dashboard-stats", async (req, res) => {
     try {
         connection = await db.getConnection();
 
-        // Total registered users
         const [totalUsersResult] = await connection.execute(
             "SELECT COUNT(*) AS total FROM signup"
         );
 
-        // Total donors
         const [donorsResult] = await connection.execute(
             "SELECT COUNT(*) AS total FROM signup WHERE is_donor = 1"
         );
 
-        // Total blood requests
         const [requestsResult] = await connection.execute(
             "SELECT COUNT(*) AS total FROM donor_request"
         );
 
-        // Currently online users
         const [onlineUsersResult] = await connection.execute(
             "SELECT COUNT(*) AS total FROM signup WHERE is_online = 1"
         );
@@ -1471,7 +1464,6 @@ app.get("/api/admin/dashboard-stats", async (req, res) => {
     }
 });
 
-
 // =====================================
 // UNKNOWN API ROUTE HANDLER
 // KEEP THIS AT THE END OF ALL API ROUTES
@@ -1485,12 +1477,9 @@ app.use((req, res) => {
   });
 });
 
-
 // =====================================
 // SERVER START
 // =====================================
-
-
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------");
