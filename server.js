@@ -1,6 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
-import admin from "firebase-admin";
+import { initializeApp, cert, getApps } from "firebase-admin/app";
+import { getMessaging } from "firebase-admin/messaging";
 import db from "./db.js";
 import { FAQS } from "./bloodby_dataset.js";
 import bcrypt from "bcryptjs";
@@ -18,32 +19,35 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 // FIREBASE ADMIN / PUSH NOTIFICATIONS
 // =====================================
 
+
 let firebaseReady = false;
 
 if (
-  process.env.FIREBASE_PROJECT_ID &&
-  process.env.FIREBASE_CLIENT_EMAIL &&
-  process.env.FIREBASE_PRIVATE_KEY
+    process.env.FIREBASE_PROJECT_ID &&
+    process.env.FIREBASE_CLIENT_EMAIL &&
+    process.env.FIREBASE_PRIVATE_KEY
 ) {
-  try {
-    if (admin.apps.length === 0) {
-      admin.initializeApp({
-        credential: admin.credential.cert({ 
-          projectId: process.env.FIREBASE_PROJECT_ID,
-          clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-          privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n")
-        })
-      });
-    }
+    try {
+        if (getApps().length === 0) {
+            initializeApp({
+                credential: cert({
+                    projectId: process.env.FIREBASE_PROJECT_ID,
+                    clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+                    privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n")
+                })
+            });
+        }
 
-    firebaseReady = true;
-    console.log("Firebase Admin initialized successfully.");
-  } catch (error) {
-    console.error("Firebase Admin initialization failed:", error.message);
-  }
+        firebaseReady = true;
+        console.log("Firebase Admin initialized successfully.");
+
+    } catch (error) {
+        console.error("Firebase Admin initialization failed:", error);
+    }
 } else {
-  console.warn("Firebase Admin not initialized: Firebase environment variables are missing.");
+    console.error("Firebase Admin initialization failed: Missing environment variables.");
 }
+
 
 
 async function sendPushNotification(mobile, title, body) {
@@ -90,8 +94,9 @@ async function sendPushNotification(mobile, title, body) {
             }
         };
 
-        const response = await admin.messaging().send(message);
-
+        
+        
+const response = await getMessaging().send(message);
         console.log("FCM SUCCESS: Message ID:", response);
         return true;
 
