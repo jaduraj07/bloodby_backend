@@ -1415,6 +1415,110 @@ app.get("/api/admin/users", async (req, res) => {
     }
 });
 
+
+// =====================================
+// ADMIN - DELETE REGISTERED USER
+// =====================================
+
+app.post("/api/admin/users/delete", async (req, res) => {
+    const mobile = String(req.body.mobile || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
+
+    if (!mobile || !email || !password) {
+        return res.status(400).json({
+            success: false,
+            message: "Mobile, admin email and password are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Verify admin credentials
+        const [admins] = await connection.execute(
+            `SELECT admin_id
+             FROM admin
+             WHERE LOWER(TRIM(email)) = ?
+             AND password = ?`,
+            [email, password]
+        );
+
+        if (admins.length === 0) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid admin credentials"
+            });
+        }
+
+        // Check whether the user exists
+        const [users] = await connection.execute(
+            "SELECT mobile FROM signup WHERE mobile = ?",
+            [mobile]
+        );
+
+        if (users.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found"
+            });
+        }
+
+        await connection.beginTransaction();
+
+        // Delete the user's blood requests
+        await connection.execute(
+            `DELETE FROM donor_request
+             WHERE patient_mobile = ?
+                OR donor_mobile = ?`,
+            [mobile, mobile]
+        );
+
+        // Delete the user's FCM token
+        await connection.execute(
+            "DELETE FROM user_fcm_tokens WHERE mobile = ?",
+            [mobile]
+        );
+
+        // Delete the registered user
+        const [result] = await connection.execute(
+            "DELETE FROM signup WHERE mobile = ?",
+            [mobile]
+        );
+
+        if (result.affectedRows !== 1) {
+            throw new Error("User deletion was not completed");
+        }
+
+        await connection.commit();
+
+        return res.status(200).json({
+            success: true,
+            message: "User deleted successfully"
+        });
+
+    } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
+
+        console.error("Admin delete user error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to delete user. Check related database records."
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
+
 // =====================================
 // ADMIN DASHBOARD STATISTICS
 // =====================================
