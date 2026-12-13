@@ -1,7 +1,5 @@
 import express from "express";
 import dotenv from "dotenv";
-import { initializeApp, cert, getApps } from "firebase-admin/app";
-import { getMessaging } from "firebase-admin/messaging";
 import db from "./db.js";
 import { FAQS } from "./bloodby_dataset.js";
 import bcrypt from "bcryptjs";
@@ -14,6 +12,36 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: "1mb" }));
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+
+async function createNotification(
+    connection,
+    mobile,
+    title,
+    message,
+    type,
+    referenceId = null
+) {
+    const recipient = String(mobile || "").trim();
+
+    if (!recipient) {
+        throw new Error("Notification recipient is required");
+    }
+
+    await connection.execute(
+        `INSERT INTO notifications
+        (user_mobile, title, message, type, reference_id)
+        VALUES (?, ?, ?, ?, ?)`,
+        [
+            recipient,
+            String(title),
+            String(message),
+            String(type),
+            referenceId
+        ]
+    );
+}
+
 
 // =====================================
 // FIREBASE ADMIN / PUSH NOTIFICATIONS
@@ -184,7 +212,7 @@ app.get("/", (req, res) => {
       donors: "Available",
       donorRequests: "Available",
       adminLogin: "Available",
-      pushNotifications: firebaseReady ? "Available" : "Not configured"
+      notifications: "Database polling enabled"
     }
   });
 });
@@ -809,11 +837,14 @@ app.post("/api/donor-requests", async (req, res) => {
     );
 
     // Notify the donor about the new request.
-    await sendPushNotification(
-      donorMobile,
-      "New blood donation request",
-      `${patient.username} has sent you a blood donation request.`
-    );
+    await createNotification(
+    connection,
+    donorMobile,
+    "New blood donation request",
+    `${patient.username} has sent you a blood donation request.`,
+    "BLOOD_REQUEST",
+    insertResult.insertId
+);
 
     return res.status(201).json({
       success: true,
@@ -1119,15 +1150,20 @@ app.post("/api/donor-requests/:requestId/status", async (req, res) => {
     }
 
     // Notify the patient about the donor's decision.
-    await sendPushNotification(
-      patientMobile,
-      status === "ACCEPTED"
+    await createNotification(
+    connection,
+    patientMobile,
+    status === "ACCEPTED"
         ? "Donation request accepted"
         : "Donation request rejected",
-      status === "ACCEPTED"
+    status === "ACCEPTED"
         ? "The donor has accepted your blood donation request."
-        : "The donor has rejected your blood donation request."
-    );
+        : "The donor has rejected your blood donation request.",
+    status === "ACCEPTED"
+        ? "REQUEST_ACCEPTED"
+        : "REQUEST_REJECTED",
+    requestId
+);
 
     return res.status(200).json({
       success: true,
@@ -1323,7 +1359,7 @@ app.post("/api/admin/login", async (req, res) => {
         connection = await db.getConnection();
 
         const [admins] = await connection.execute(
-            `SELECT admin_id, username, email, password
+            `SELECT username, email, password
              FROM admin
              WHERE LOWER(TRIM(email)) = ?`,
             [email]
@@ -1478,9 +1514,9 @@ app.post("/api/admin/users/delete", async (req, res) => {
 
         // Delete the user's FCM token
         await connection.execute(
-            "DELETE FROM user_fcm_tokens WHERE mobile = ?",
-            [mobile]
-        );
+    "DELETE FROM notifications WHERE user_mobile = ?",
+    [mobile]
+);
 
         // Delete the registered user
         const [result] = await connection.execute(
@@ -1567,6 +1603,229 @@ app.get("/api/admin/dashboard-stats", async (req, res) => {
         }
     }
 });
+
+
+
+/* =====================================
+   BLOODBY NOTIFICATION APIs
+===================================== */
+
+// Get notifications waiting to be displayed
+app.get("/api/notifications/:mobile/pending", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [users] = await connection.execute(
+            "SELECT mobile FROM signup WHERE mobile = ?",
+            [mobile]
+        );
+
+        if (!users.length) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found"
+            });
+        }
+
+        const [notifications] = await connection.execute(
+            `SELECT id, title, message, type,
+                    reference_id, created_at
+             FROM notifications
+             WHERE user_mobile = ?
+             AND delivered_at IS NULL
+             ORDER BY id ASC
+             LIMIT 50`,
+            [mobile]
+        );
+
+        return res.json({
+            success: true,
+            notifications
+        });
+
+    } catch (error) {
+        console.error("Pending notification error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not load notifications"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Mark notifications as delivered to the device
+app.post("/api/notifications/:mobile/delivered", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    const ids = req.body.ids;
+
+    if (
+        !Array.isArray(ids) ||
+        ids.length === 0 ||
+        ids.length > 50 ||
+        ids.some(id => !Number.isSafeInteger(Number(id)) ||
+                       Number(id) <= 0)
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Valid notification IDs are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const placeholders = ids.map(() => "?").join(",");
+
+        const [result] = await connection.execute(
+            `UPDATE notifications
+             SET delivered_at = CURRENT_TIMESTAMP
+             WHERE user_mobile = ?
+             AND delivered_at IS NULL
+             AND id IN (${placeholders})`,
+            [mobile, ...ids]
+        );
+
+        return res.json({
+            success: true,
+            delivered: result.affectedRows
+        });
+
+    } catch (error) {
+        console.error("Delivery update error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not update delivery status"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Get notification history
+app.get("/api/notifications/:mobile", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [notifications] = await connection.execute(
+            `SELECT id, title, message, type,
+                    reference_id, is_read, delivered_at, created_at
+             FROM notifications
+             WHERE user_mobile = ?
+             ORDER BY id DESC
+             LIMIT 100`,
+            [mobile]
+        );
+
+        return res.json({
+            success: true,
+            notifications
+        });
+
+    } catch (error) {
+        console.error("Notification history error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not load notification history"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Mark one notification as read
+app.put("/api/notifications/read/:id", async (req, res) => {
+    const id = Number(req.params.id);
+    const mobile = String(req.body.mobile || "").trim();
+
+    if (!Number.isSafeInteger(id) || id <= 0 || !mobile) {
+        return res.status(400).json({
+            success: false,
+            message: "Valid notification ID and mobile are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [result] = await connection.execute(
+            `UPDATE notifications
+             SET is_read = 1
+             WHERE id = ? AND user_mobile = ?`,
+            [id, mobile]
+        );
+
+        return res.json({
+            success: true,
+            updated: result.affectedRows
+        });
+
+    } catch (error) {
+        console.error("Mark read error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not mark notification as read"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Mark all notifications as read
+app.put("/api/notifications/read-all/:mobile", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [result] = await connection.execute(
+            `UPDATE notifications
+             SET is_read = 1
+             WHERE user_mobile = ? AND is_read = 0`,
+            [mobile]
+        );
+
+        return res.json({
+            success: true,
+            updated: result.affectedRows
+        });
+
+    } catch (error) {
+        console.error("Mark all read error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not update notifications"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
 
 // =====================================
 // UNKNOWN API ROUTE HANDLER
