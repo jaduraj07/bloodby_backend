@@ -3,8 +3,6 @@ import dotenv from "dotenv";
 import db from "./db.js";
 import { FAQS } from "./bloodby_dataset.js";
 import bcrypt from "bcryptjs";
-import { initializeApp, cert, getApps } from "firebase-admin/app";
-import { getMessaging } from "firebase-admin/messaging";
 
 dotenv.config();
 
@@ -15,40 +13,6 @@ app.use(express.json({ limit: "1mb" }));
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-function calculateAgeFromDob(dob) {
-    if (!dob) return null;
-
-    const raw = dob instanceof Date
-        ? dob.toISOString().slice(0, 10)
-        : String(dob).trim().slice(0, 10);
-
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-    if (!match) return null;
-
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-
-    const birthDate = new Date(Date.UTC(year, month - 1, day));
-    if (
-        birthDate.getUTCFullYear() !== year ||
-        birthDate.getUTCMonth() !== month - 1 ||
-        birthDate.getUTCDate() !== day
-    ) {
-        return null;
-    }
-
-    const now = new Date();
-    let age = now.getUTCFullYear() - year;
-    const monthDiff = now.getUTCMonth() - (month - 1);
-    const dayDiff = now.getUTCDate() - day;
-
-    if (monthDiff < 0 || (monthDiff === 0 && dayDiff < 0)) {
-        age -= 1;
-    }
-
-    return age >= 0 ? age : null;
-}
 
 async function createNotification(
     connection,
@@ -178,7 +142,7 @@ async function sendPushNotification(mobile, title, body) {
     }
 }
 
-// Register or refresh the logged-in user's FCM token.
+// Register or refresh the logged-in user's FCM token. 
 app.post("/api/fcm-token", async (req, res) => {
   const mobile = String(req.body.mobile || "").trim();
   const fcmToken = String(req.body.fcm_token || "").trim();
@@ -186,7 +150,7 @@ app.post("/api/fcm-token", async (req, res) => {
   if (!mobile || !fcmToken) {
     return res.status(400).json({
       success: false,
-      message: "Mobile number and FCM token are required"
+      message: "Mobile number and FCM token are required"    
     });
   }
 
@@ -558,7 +522,7 @@ app.put("/api/profile/:mobile", async (req, res) => {
 
   if (
     !username || !mobile || !dob ||
-    !blood_group || !state || !district || !pincode
+    !blood_group || !state || !district || !pincode 
   ) {
     return res.status(400).json({
       success: false,
@@ -759,19 +723,10 @@ app.get("/api/donors", async (req, res) => {
 
         const [donors] = await connection.execute(sql, params);
 
-        const enrichedDonors = donors.map((donor) => {
-            const ageYears = calculateAgeFromDob(donor.dob);
-            return {
-                ...donor,
-                age_years: ageYears,
-                age_label: ageYears !== null ? `${ageYears} yrs` : "Not provided"
-            };
-        });
-
         return res.status(200).json({
             success: true,
             message: "Donors loaded successfully",
-            donors: enrichedDonors
+            donors: donors
         });
 
     } catch (error) {
@@ -1342,6 +1297,579 @@ app.post("/chat", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`BloodBy Backend listening on port ${PORT}`);
+// =====================================
+// LOGOUT API
+// =====================================
+
+app.post("/api/logout", async (req, res) => {
+  const mobile = String(req.body?.mobile || "").trim();
+
+  if (!mobile) {
+    return res.status(400).json({
+      success: false,
+      message: "Mobile number is required"
+    });
+  }
+
+  let connection;
+
+  try {
+    connection = await db.getConnection();
+
+    const [users] = await connection.execute(
+      "SELECT mobile FROM signup WHERE mobile = ?",
+      [mobile]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "User account not found"
+      });
+    }
+
+    await connection.execute(
+      "UPDATE signup SET is_online = 0 WHERE mobile = ?",
+      [mobile]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Logged out successfully"
+    });
+
+  } catch (error) {
+    console.error("Logout API error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not update online status"
+    });
+
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+});
+
+// =====================================
+// ADMIN LOGIN API
+// =====================================
+
+app.post("/api/admin/login", async (req, res) => {
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [admins] = await connection.execute(
+            `SELECT username, email, password
+             FROM admin
+             WHERE LOWER(TRIM(email)) = ?`,
+            [email]
+        );
+
+        if (admins.length === 0) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid email or password"
+            });
+        }
+
+        const admin = admins[0];
+
+        if (password !== admin.password) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid email or password"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Admin login successful",
+            admin: {
+                admin_id: admin.admin_id,
+                username: admin.username,
+                email: admin.email
+            }
+        });
+
+    } catch (error) {
+        console.error("Admin login error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Server error"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
+// =====================================
+// ADMIN - GET ALL REGISTERED USERS
+// =====================================
+
+app.get("/api/admin/users", async (req, res) => {
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [users] = await connection.execute(
+            `SELECT
+                username,
+                mobile,
+                gmail,
+                blood_group,
+                state,
+                district,
+                pincode,
+                is_online
+             FROM signup
+             ORDER BY username ASC`
+        );
+
+        return res.status(200).json({
+            success: true,
+            total: users.length,
+            users: users
+        });
+
+    } catch (error) {
+        console.error("Get admin users error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to load users"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
+
+// =====================================
+// ADMIN - DELETE REGISTERED USER
+// =====================================
+
+app.post("/api/admin/users/delete", async (req, res) => {
+    const mobile = String(req.body.mobile || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
+
+    if (!mobile || !email || !password) {
+        return res.status(400).json({
+            success: false,
+            message: "Mobile, admin email and password are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        // Verify admin credentials
+        const [admins] = await connection.execute(
+            `SELECT admin_id
+             FROM admin
+             WHERE LOWER(TRIM(email)) = ?
+             AND password = ?`,
+            [email, password]
+        );
+
+        if (admins.length === 0) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid admin credentials"
+            });
+        }
+
+        // Check whether the user exists
+        const [users] = await connection.execute(
+            "SELECT mobile FROM signup WHERE mobile = ?",
+            [mobile]
+        );
+
+        if (users.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found"
+            });
+        }
+
+        await connection.beginTransaction();
+
+        // Delete the user's blood requests
+        await connection.execute(
+            `DELETE FROM donor_request
+             WHERE patient_mobile = ?
+                OR donor_mobile = ?`,
+            [mobile, mobile]
+        );
+
+        // Delete the user's FCM token
+        await connection.execute(
+    "DELETE FROM notifications WHERE user_mobile = ?",
+    [mobile]
+);
+
+        // Delete the registered user
+        const [result] = await connection.execute(
+            "DELETE FROM signup WHERE mobile = ?",
+            [mobile]
+        );
+
+        if (result.affectedRows !== 1) {
+            throw new Error("User deletion was not completed");
+        }
+
+        await connection.commit();
+
+        return res.status(200).json({
+            success: true,
+            message: "User deleted successfully"
+        });
+
+    } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
+
+        console.error("Admin delete user error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to delete user. Check related database records."
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
+
+// =====================================
+// ADMIN DASHBOARD STATISTICS
+// =====================================
+
+app.get("/api/admin/dashboard-stats", async (req, res) => {
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [totalUsersResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM signup"
+        );
+
+        const [donorsResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM signup WHERE is_donor = 1"
+        );
+
+        const [requestsResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM donor_request"
+        );
+
+        const [onlineUsersResult] = await connection.execute(
+            "SELECT COUNT(*) AS total FROM signup WHERE is_online = 1"
+        );
+
+        res.status(200).json({
+            success: true,
+            totalUsers: totalUsersResult[0].total,
+            totalDonors: donorsResult[0].total,
+            totalRequests: requestsResult[0].total,
+            onlineUsers: onlineUsersResult[0].total
+        });
+
+    } catch (error) {
+        console.error("Dashboard statistics error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to load dashboard statistics"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
+
+
+/* =====================================
+   BLOODBY NOTIFICATION APIs
+===================================== */
+
+// Get notifications waiting to be displayed
+app.get("/api/notifications/:mobile/pending", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [users] = await connection.execute(
+            "SELECT mobile FROM signup WHERE mobile = ?",
+            [mobile]
+        );
+
+        if (!users.length) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found"
+            });
+        }
+
+        const [notifications] = await connection.execute(
+            `SELECT id, title, message, type,
+                    reference_id, created_at
+             FROM notifications
+             WHERE user_mobile = ?
+             AND delivered_at IS NULL
+             ORDER BY id ASC
+             LIMIT 50`,
+            [mobile]
+        );
+
+        return res.json({
+            success: true,
+            notifications
+        });
+
+    } catch (error) {
+        console.error("Pending notification error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not load notifications"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Mark notifications as delivered to the device
+app.post("/api/notifications/:mobile/delivered", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    const ids = req.body.ids;
+
+    if (
+        !Array.isArray(ids) ||
+        ids.length === 0 ||
+        ids.length > 50 ||
+        ids.some(id => !Number.isSafeInteger(Number(id)) ||
+                       Number(id) <= 0)
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Valid notification IDs are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const placeholders = ids.map(() => "?").join(",");
+
+        const [result] = await connection.execute(
+            `UPDATE notifications
+             SET delivered_at = CURRENT_TIMESTAMP
+             WHERE user_mobile = ?
+             AND delivered_at IS NULL
+             AND id IN (${placeholders})`,
+            [mobile, ...ids]
+        );
+
+        return res.json({
+            success: true,
+            delivered: result.affectedRows
+        });
+
+    } catch (error) {
+        console.error("Delivery update error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not update delivery status"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Get notification history
+app.get("/api/notifications/:mobile", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [notifications] = await connection.execute(
+            `SELECT id, title, message, type,
+                    reference_id, is_read, delivered_at, created_at
+             FROM notifications
+             WHERE user_mobile = ?
+             ORDER BY id DESC
+             LIMIT 100`,
+            [mobile]
+        );
+
+        return res.json({
+            success: true,
+            notifications
+        });
+
+    } catch (error) {
+        console.error("Notification history error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not load notification history"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Mark one notification as read
+app.put("/api/notifications/read/:id", async (req, res) => {
+    const id = Number(req.params.id);
+    const mobile = String(req.body.mobile || "").trim();
+
+    if (!Number.isSafeInteger(id) || id <= 0 || !mobile) {
+        return res.status(400).json({
+            success: false,
+            message: "Valid notification ID and mobile are required"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [result] = await connection.execute(
+            `UPDATE notifications
+             SET is_read = 1
+             WHERE id = ? AND user_mobile = ?`,
+            [id, mobile]
+        );
+
+        return res.json({
+            success: true,
+            updated: result.affectedRows
+        });
+
+    } catch (error) {
+        console.error("Mark read error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not mark notification as read"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// Mark all notifications as read
+app.put("/api/notifications/read-all/:mobile", async (req, res) => {
+    const mobile = String(req.params.mobile || "").trim();
+    let connection;
+
+    try {
+        connection = await db.getConnection();
+
+        const [result] = await connection.execute(
+            `UPDATE notifications
+             SET is_read = 1
+             WHERE user_mobile = ? AND is_read = 0`,
+            [mobile]
+        );
+
+        return res.json({
+            success: true,
+            updated: result.affectedRows
+        });
+
+    } catch (error) {
+        console.error("Mark all read error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Could not update notifications"
+        });
+
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+
+// =====================================
+// UNKNOWN API ROUTE HANDLER
+// KEEP THIS AT THE END OF ALL API ROUTES
+// =====================================
+
+app.use((req, res) => {
+  return res.status(404).json({
+    success: false,
+    message: "API route not found",
+    path: req.originalUrl
+  });
+});
+
+// =====================================
+// SERVER START
+// =====================================
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log("--------------------------------");
+  console.log("BloodBy Backend Started");
+  console.log("--------------------------------");
+  console.log(`Server running on port ${PORT}`);
+  console.log("Database: Aiven MySQL");
+  console.log("Chatbot: Dataset FAQ Engine");
+  console.log("Login API: POST /api/login");
+  console.log("Registration API: POST /api/register");
+  console.log("Profile API: GET/PUT /api/profile/:mobile");
+  console.log("Donor Status API: PATCH /api/profile/donor-status");
+  console.log("Donors API: GET /api/donors");
+  console.log("Donor Requests API: /api/donor-requests");
+  console.log("Patient Requests API: GET /api/patient-requests/:patientMobile");
+  console.log("Admin Login API: POST /api/admin/login");
+  console.log("FCM Token API: POST /api/fcm-token");
+  console.log("Logout API: POST /api/logout");
+  console.log("Push Notifications:", firebaseReady ? "Enabled" : "Disabled");
+  console.log("Chat API: POST /chat");
+  console.log("--------------------------------");
 });
